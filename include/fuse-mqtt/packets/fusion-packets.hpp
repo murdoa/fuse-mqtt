@@ -7,6 +7,7 @@
 #include "connect.hpp"
 #include "ping.hpp"
 #include "connack.hpp"
+#include "publish.hpp"
 
 BOOST_FUSION_ADAPT_STRUCT(fusemqtt::CONNECT, protocol_name, protocol_version, flags, keep_alive, 
                             client_id, will, username, password);
@@ -20,6 +21,11 @@ BOOST_FUSION_ADAPT_STRUCT(fusemqtt::PINGREQ);
 BOOST_FUSION_ADAPT_STRUCT(fusemqtt::PINGRESP);
 
 BOOST_FUSION_ADAPT_STRUCT(fusemqtt::CONNACK, session_present, return_code);
+
+
+BOOST_FUSION_ADAPT_STRUCT(fusemqtt::PUBLISH_QOS_0, topicName, payload);
+BOOST_FUSION_ADAPT_STRUCT(fusemqtt::PUBLISH_QOS_1, topicName, packetIdentifier, payload);
+BOOST_FUSION_ADAPT_STRUCT(fusemqtt::PUBLISH_QOS_2, topicName, packetIdentifier, payload);
 
 
 #endif

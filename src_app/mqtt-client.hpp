@@ -7,8 +7,6 @@
 #include <boost/asio.hpp>
 #include <boost/asio/ip/tcp.hpp>
 
-#include <fuse-mqtt/packets/connack.hpp>
-#include <fuse-mqtt/packets/connect.hpp>
 #include <fuse-mqtt/packets/fusion-packets.hpp>
 #include <fuse-mqtt/serialize-packet.hpp>
 
@@ -35,14 +33,18 @@ class MQTTClient : public std::enable_shared_from_this<MQTTClient<Socket>> {
     Socket socket;
     CONNECT connect_packet;
 
-    boost::asio::deadline_timer timer_keepAlive;
+    boost::asio::deadline_timer timer_keepAlive_send;
 
     unsigned char write_buffer[1024];
     unsigned char read_buffer[8192];
 
-    std::atomic<bool> connection_state{false};
-
 public:
+    const int keepAliveResponseTime = 2;
+    boost::asio::deadline_timer timer_keepAlive_recv;
+
+    std::atomic<bool> connection_state { false };
+    std::atomic<uint16_t> packet_identifier { 1 };
+
     MQTTClient(boost::asio::io_context& io_context_, const std::string host_, const std::string port_, const std::string client_id_, const bool clean_session_, const uint16_t keepAlive_, const std::optional<CONNECT::Will> will_,
         const std::optional<std::string> username_, const std::optional<std::string> password_)
         : io_context { io_context_ }
@@ -51,7 +53,8 @@ public:
         , port { port_ }
         , socket { io_context_ }
         , connect_packet { client_id_, clean_session_, keepAlive_, will_, username_, password_ }
-        , timer_keepAlive { io_context_ , boost::posix_time::seconds(2)} {
+        , timer_keepAlive_send { io_context_, boost::posix_time::seconds(2) }
+        , timer_keepAlive_recv { io_context_, boost::posix_time::seconds(2) } {
         (void)io_context;
         (void)socket;
     }
@@ -88,14 +91,13 @@ public:
             });
     }
 
-    template<MQTTPacket T>
+    template <MQTTPacket T>
     bool handle_packet(const T& packet) {
-        spdlog::info("Packet received: {}", PacketType::_from_index_nothrow(static_cast<uint8_t>(packet.packet_type))->_to_string()) ;
+        spdlog::info("Packet received: {}", PacketType::_from_index_nothrow(static_cast<uint8_t>(packet.packet_type))->_to_string());
     }
 
-    template<>
+    template <>
     bool handle_packet(const CONNACK& packet) {
-        spdlog::info("CONNACK: {} {}", packet.session_present, packet.return_code._to_string());
         if (packet.return_code == +CONNACK_ReturnCode::Accepted) {
             spdlog::info("MQTT successfully connected to broker");
             connection_state.store(true);
@@ -130,14 +132,28 @@ public:
             const auto payload_len_var = serialize::read_create_consume<VariableByteInteger>(read_data);
             const auto packet_type = header->get_packet_type();
 
+            spdlog::error("Packet received {}", packet_type->_to_string());
+
+
             if (header && payload_len_var && packet_type) {
                 const auto payload_len = static_cast<std::size_t>(payload_len_var->value);
 
                 boost::asio::async_read(socket.socket, boost::asio::mutable_buffer { read_buffer, payload_len }, [=, me = this->shared_from_this()](const boost::system::error_code& err, std::size_t bytes_transferred) {
                     if (!err) {
-                        me->template handle_read_packet<CONNACK>(header.value(), payload_len, bytes_transferred);
+                        switch (packet_type.value()) {
+                        case +PacketType::CONNACK:
+                            me->template handle_read_packet<CONNACK>(header.value(), payload_len, bytes_transferred);
+                            break;
+                        case +PacketType::PINGRESP:
+                            me->timer_keepAlive_recv.cancel(); break;
+                        default:
+                            spdlog::error("Received packet handle not implemented: {}", packet_type->_to_string());
+                            break;
+                        }
+
+                        start_read_header();
                     } else {
-                        spdlog::error("Error reading CONNACK packet.");
+                        spdlog::error("Error reading packet.");
                     }
                 });
             }
@@ -157,18 +173,45 @@ public:
         });
     }
 
+    template <typename Callable>
+    void send_message(const std::string_view& topic, const std::string_view message, const QoS_t qos, Callable callback) {
+        if (qos == +QoS_t::QoS0) {
+            const auto publish = fusemqtt::PUBLISH_QOS_0 { topic, message };
+            write_packet(publish, [=](const bool success, const boost::system::error_code&) { callback(success); });
+        } else if (qos == +QoS_t::QoS1) {
+            const uint16_t packet_id = packet_identifier.fetch_add(1, std::memory_order::seq_cst);
+            const auto publish = fusemqtt::PUBLISH_QOS_1 { topic, message, packet_id };
+            write_packet(publish, [=](const bool success, const boost::system::error_code&) { callback(success); });
+        } else if (qos == +QoS_t::QoS2) {
+            const uint16_t packet_id = packet_identifier.fetch_add(1, std::memory_order::seq_cst);
+            const auto publish = fusemqtt::PUBLISH_QOS_2 { topic, message, packet_id };
+            write_packet(publish, [=](const bool success, const boost::system::error_code&) { callback(success); });
+        }
+    }
+
+    void send_message(const std::string_view& topic, const std::string_view message, const QoS_t qos) {
+        send_message(topic, message, qos, [](bool) {});
+    }
+
     void start_keep_alive_timer() {
-        timer_keepAlive.expires_from_now(boost::posix_time::seconds(connect_packet.keep_alive));
-        timer_keepAlive.async_wait([me=this->shared_from_this()](const boost::system::error_code& err){
+        timer_keepAlive_send.expires_from_now(boost::posix_time::seconds(connect_packet.keep_alive));
+        timer_keepAlive_send.async_wait([me = this->shared_from_this()](const boost::system::error_code& err) {
             if (!err) {
-                
-                const auto pingreq = PINGREQ{};
-                me->write_packet(pingreq, [](const bool, const boost::system::error_code&) { });
+                const auto pingreq = PINGREQ {};
+                me->write_packet(pingreq, [](const bool, const boost::system::error_code&) {});
+
+                me->timer_keepAlive_recv.expires_from_now(boost::posix_time::seconds(me->keepAliveResponseTime));
+                me->timer_keepAlive_recv.async_wait([](const boost::system::error_code& err){
+                    // TODO: handle missed pingresp
+                    if (!err) {
+                        spdlog::error("MQTT Missed PINGRESP");
+                    }
+                });
 
                 me->start_keep_alive_timer();
             } else {
                 // TODO: think about timer error
-                spdlog::error("Timer error");
+                spdlog::error("MQTT Timer error");
             }
         });
     }

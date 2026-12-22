@@ -56,14 +56,11 @@ namespace serialize {
     }
 
     std::size_t size(const std::span<unsigned char>& val) {
-        return sizeof(uint16_t) + val.size();
+        return val.size();
     }
 
-    template <typename T>
     std::size_t size(const Payload& val) {
-        uint16_t len;
-        T tmp{};
-        return size(len) + size(tmp) * val.span.size();
+        return val.span.size();
     }
 
     template <FusionSequence T>

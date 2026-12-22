@@ -2,11 +2,14 @@
 #define FUSE_MQTT_TYPES_HPP
 
 #include <span>
+#include <string_view>
 
 #include "better-enums/enum.hpp"
 
+
 namespace fusemqtt {
 
+BETTER_ENUM(QoS_t, int, QoS0, QoS1, QoS2)
 
 BETTER_ENUM(PacketType, uint8_t, 
             Reserved,
@@ -26,7 +29,7 @@ BETTER_ENUM(PacketType, uint8_t,
             DISCONNECT,
             AUTH )
 
-enum class PacketType_impl { Reserved,
+enum class PacketType_impl : uint8_t { Reserved,
     CONNECT,
     CONNACK,
     PUBLISH,
@@ -125,8 +128,18 @@ struct Payload {
 
     Payload(const std::size_t size_) : 
         payload{std::make_unique<unsigned char[]>(size_)},
-        span{payload.get(), size_} {
+        span{payload.get(), size_} {}
 
+    Payload(const std::span<const unsigned char> span_) : 
+        payload{std::make_unique<unsigned char[]>(span_.size())},
+        span{payload.get(), span_.size()} {
+            std::memcpy(span.data(), span_.data(), span_.size());
+        }
+
+    Payload(const std::string_view str) : 
+        payload{std::make_unique<unsigned char[]>(str.length())},
+        span{payload.get(), str.length()} {
+            std::memcpy(span.data(), str.data(), str.length());
         }
 };
 

@@ -394,13 +394,11 @@ TEST_CASE("span serialize", "Serialize") {
     auto buffer = std::span<unsigned char>{payload};
     std::size_t bytes_written = serialize::write(input, buffer);
 
-    REQUIRE(bytes_written == 6);
-    REQUIRE(payload[0] == 0);
-    REQUIRE(payload[1] == 4);
-    REQUIRE(payload[2] == 1);
-    REQUIRE(payload[3] == 2);
-    REQUIRE(payload[4] == 3);
-    REQUIRE(payload[5] == 4);
+    REQUIRE(bytes_written == 4);
+    REQUIRE(payload[0] == 1);
+    REQUIRE(payload[1] == 2);
+    REQUIRE(payload[2] == 3);
+    REQUIRE(payload[3] == 4);
 }
 
 TEST_CASE("Payload serialize", "Serialize") {
@@ -416,11 +414,9 @@ TEST_CASE("Payload serialize", "Serialize") {
     auto buffer = std::span<unsigned char>{payload};
     std::size_t bytes_written = serialize::write(input, buffer);
 
-    REQUIRE(bytes_written == 6);
-    REQUIRE(payload[0] == 0);
-    REQUIRE(payload[1] == 4);
-    REQUIRE(payload[2] == 1);
-    REQUIRE(payload[3] == 2);
-    REQUIRE(payload[4] == 3);
-    REQUIRE(payload[5] == 4);
+    REQUIRE(bytes_written == input.span.size());
+    REQUIRE(payload[0] == 1);
+    REQUIRE(payload[1] == 2);
+    REQUIRE(payload[2] == 3);
+    REQUIRE(payload[3] == 4);
 }
