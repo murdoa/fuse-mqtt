@@ -11,7 +11,6 @@
 
 #include <type_traits>
 
-#include <fuse-mqtt/concept_.hpp>
 
 #include <fmt/format.h>
 
@@ -27,7 +26,7 @@ struct Message {
 };
 
 template <typename T>
-concept_ MessageVisitor = std::is_invocable_v<T, Message&>;
+concept MessageVisitor = std::is_invocable_v<T, Message&>;
 
 struct MessagePoolv2 {
     const std::size_t msg_size;

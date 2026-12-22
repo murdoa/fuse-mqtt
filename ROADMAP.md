@@ -78,6 +78,6 @@ which `nix build` runs against mosquitto.
 - [x] **M4 Subscribe.** Packets, fixed subscription table, wildcard matching,
       receive buffer, oversize skipping, resubscribe on reconnect.
 - [x] **M5 Overflow policies** and drop and oversize reporting.
-- [ ] **M6 Cleanup.** Remove `messagepool` v1, CLI arguments for `src_app`,
+- [x] **M6 Cleanup.** Remove `messagepool` v1, CLI arguments for `src_app`,
       stop forcing `-O3`, remove GCC 8 workarounds (`-fconcepts`, tcb_span).
 - [ ] **M7 Benchmark** against Boost.MQTT5 and record the results here.

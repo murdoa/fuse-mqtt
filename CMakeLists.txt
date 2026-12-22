@@ -10,7 +10,6 @@ set(CMAKE_CXX_STANDARD 20)
 # Link this 'library' to set the c++ standard / compile-time options requested
 add_library(fuse_mqtt_options INTERFACE)
 
-target_compile_options(fuse_mqtt_options INTERFACE -O3)
 target_compile_options(fuse_mqtt_options INTERFACE -Wno-unused-variable)
 target_compile_options(fuse_mqtt_options INTERFACE -Wno-unused-parameter)
 
@@ -19,8 +18,6 @@ if(CMAKE_CXX_COMPILER_ID MATCHES ".*Clang")
   if(ENABLE_BUILD_WITH_TIME_TRACE)
     target_compile_options(fuse_mqtt_options INTERFACE -ftime-trace)
   endif()
-else()
-  target_compile_options(fuse_mqtt_options INTERFACE -fconcepts)
 endif()
 
 # Link this 'library' to use the warnings specified in CompilerWarnings.cmake
@@ -89,17 +86,6 @@ target_link_libraries(fuse_mqtt_libs INTERFACE OpenSSL::Crypto)
 target_link_libraries(fuse_mqtt_libs INTERFACE OpenSSL::SSL)
 
 
-# Get tcb/span if std::span not implemented 
-include(CheckIncludeFiles)
-CHECK_INCLUDE_FILES("span" SPAN_PRESENT)
-if(NOT SPAN_PRESENT) 
-  ADD_LIB(LIB_ID          span
-          SUBDIR_NAME     "tcb_span"
-          GIT_REPOSITORY  git@bitbucket.org:phasora/tcb_span.git
-          GIT_TAG         0fcb1ee)
-
-  target_link_libraries_system(fuse_mqtt_libs span)
-endif()
 
 target_link_libraries_system(fuse_mqtt_libs fmt::fmt)
 target_link_libraries_system(fuse_mqtt_libs spdlog::spdlog)
