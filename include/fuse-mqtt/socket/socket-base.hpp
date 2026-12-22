@@ -43,8 +43,8 @@ concept_ SocketWrapper = requires(T x) {
 };
 
 template<typename T>
-concept_ SocketConnectCallback = requires (T x) {
-    { x(boost::system::error_code{}, SocketConnectStage{}) };
+concept_ SocketConnectCallback = requires (T x, SocketConnectStage stage) {
+    { x(boost::system::error_code{}, stage) };
 };
 
 class SocketWrapperBase {

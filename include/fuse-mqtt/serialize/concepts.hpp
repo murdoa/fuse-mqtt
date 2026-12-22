@@ -21,8 +21,8 @@ concept_ FusionSequence = boost::fusion::traits::is_sequence<T>::value;
 template<typename T>
 concept_ BetterEnum = requires (T x) {
     typename T::_enumerated;
-    x._to_string;
-    x._values;
+    { x._to_string() };
+    { T::_values() };
 };
 
 #endif
