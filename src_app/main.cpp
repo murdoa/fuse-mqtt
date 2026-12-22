@@ -29,7 +29,7 @@ int main(void) {
     boost::asio::io_context io_context;
     boost::asio::executor_work_guard<boost::asio::io_context::executor_type> work_guard(io_context.get_executor());
 
-    auto client = MQTTClient<Socket>::create(io_context, host, port, "ClientID", true, 3, {}, "pmu1", "ePqh4vnzXhp6YvRBvKHsYPPopxG");
+    auto client = MQTTClient<Socket>::create(io_context, host, port, "ClientID", true, 20, {}, "pmu1", "ePqh4vnzXhp6YvRBvKHsYPPopxG");
 
     auto thread = std::thread([&]() {
         io_context.run();

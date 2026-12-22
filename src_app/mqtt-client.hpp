@@ -173,17 +173,26 @@ public:
         });
     }
 
+    uint16_t increment_packet_id() {
+        uint16_t max = std::numeric_limits<uint16_t>::max();
+        if(packet_identifier.compare_exchange_strong(max, static_cast<uint16_t>(1))) {
+            return 1;
+        } else {
+           return packet_identifier.fetch_add(1, std::memory_order::seq_cst);
+        }
+    }
+
     template <typename Callable>
     void send_message(const std::string_view& topic, const std::string_view message, const QoS_t qos, Callable callback) {
         if (qos == +QoS_t::QoS0) {
             const auto publish = fusemqtt::PUBLISH_QOS_0 { topic, message };
             write_packet(publish, [=](const bool success, const boost::system::error_code&) { callback(success); });
         } else if (qos == +QoS_t::QoS1) {
-            const uint16_t packet_id = packet_identifier.fetch_add(1, std::memory_order::seq_cst);
+            const uint16_t packet_id = increment_packet_id();
             const auto publish = fusemqtt::PUBLISH_QOS_1 { topic, message, packet_id };
             write_packet(publish, [=](const bool success, const boost::system::error_code&) { callback(success); });
         } else if (qos == +QoS_t::QoS2) {
-            const uint16_t packet_id = packet_identifier.fetch_add(1, std::memory_order::seq_cst);
+            const uint16_t packet_id = increment_packet_id();
             const auto publish = fusemqtt::PUBLISH_QOS_2 { topic, message, packet_id };
             write_packet(publish, [=](const bool success, const boost::system::error_code&) { callback(success); });
         }
