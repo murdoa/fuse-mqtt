@@ -403,11 +403,8 @@ TEST_CASE("span serialize", "Serialize") {
 
 TEST_CASE("Payload serialize", "Serialize") {
 
-    Payload input{4};
-    input.span[0] = 1;
-    input.span[1] = 2;
-    input.span[2] = 3;
-    input.span[3] = 4;
+    unsigned char test_data[] = {1,2,3,4};
+    auto input = Payload::CreateNonOwning(std::span{test_data});
 
     // Manual
     unsigned char payload[1024];

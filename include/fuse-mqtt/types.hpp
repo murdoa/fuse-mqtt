@@ -1,15 +1,13 @@
 #ifndef FUSE_MQTT_TYPES_HPP
 #define FUSE_MQTT_TYPES_HPP
 
+#include <memory>
 #include <span>
 #include <string_view>
-#include <memory>
 
 #include "better-enums/enum.hpp"
 
-
 namespace fusemqtt {
-
 
 template <typename T, typename Parameter>
 class NamedType {
@@ -20,29 +18,30 @@ public:
         : value_(std::move(value)) { }
     T& get() { return value_; }
     T const& get() const { return value_; }
+
 private:
     T value_;
 };
 
 BETTER_ENUM(QoS_t, int, QoS0, QoS1, QoS2)
 
-BETTER_ENUM(PacketType, uint8_t, 
-            Reserved,
-            CONNECT,
-            CONNACK,
-            PUBLISH,
-            PUBACK,
-            PUBREC,
-            PUBREL,
-            PUBCOMP,
-            SUBSCRIBE,
-            SUBACK,
-            UNSUBSCRIBE,
-            UNSUBACK,
-            PINGREQ,
-            PINGRESP,
-            DISCONNECT,
-            AUTH )
+BETTER_ENUM(PacketType, uint8_t,
+    Reserved,
+    CONNECT,
+    CONNACK,
+    PUBLISH,
+    PUBACK,
+    PUBREC,
+    PUBREL,
+    PUBCOMP,
+    SUBSCRIBE,
+    SUBACK,
+    UNSUBSCRIBE,
+    UNSUBACK,
+    PINGREQ,
+    PINGRESP,
+    DISCONNECT,
+    AUTH)
 
 enum class PacketType_impl : uint8_t { Reserved,
     CONNECT,
@@ -110,8 +109,8 @@ concept MQTTPacket = requires(T x) { x.packet_type; };
 struct FixedHeader {
     union {
         struct {
-            uint8_t flags :4;
-            PacketType_impl type :4;
+            uint8_t flags : 4;
+            PacketType_impl type : 4;
         } bits;
         uint8_t value;
     } bitfield;
@@ -132,30 +131,70 @@ struct FixedHeader {
     auto get_packet_type() const {
         return PacketType::_from_index_nothrow(static_cast<uint8_t>(bitfield.bits.type));
     }
-    
 };
 
-struct Payload {
-    const std::unique_ptr<unsigned char[]> payload;
-    const std::span<unsigned char> span;
+class Payload {
+    struct Owning {
+        const std::span<const unsigned char> span;
+        Owning(std::span<const unsigned char> span_)
+            : span { span_ } { }
+    };
+    struct NonOwning {
+        const std::span<const unsigned char> span;
+        NonOwning(std::span<const unsigned char> span_)
+            : span { span_ } { }
+    };
 
-    Payload() = default;
+    std::unique_ptr<unsigned char[]> payload;
 
-    Payload(const std::size_t size_) : 
-        payload{std::make_unique<unsigned char[]>(size_)},
-        span{payload.get(), size_} {}
+public:
+    enum class PayloadType { Owning,
+        NonOwning };
 
-    Payload(const std::span<const unsigned char> span_) : 
-        payload{std::make_unique<unsigned char[]>(span_.size())},
-        span{payload.get(), span_.size()} {
-            std::memcpy(span.data(), span_.data(), span_.size());
-        }
+    const std::span<const unsigned char> span;
+    const PayloadType type;
 
-    Payload(const std::string_view str) : 
-        payload{std::make_unique<unsigned char[]>(str.length())},
-        span{payload.get(), str.length()} {
-            std::memcpy(span.data(), str.data(), str.length());
-        }
+private:
+    Payload(Owning span_)
+        : payload { std::make_unique<unsigned char[]>(span_.span.size()) }
+        , span { payload.get(), span_.span.size() }
+        , type { PayloadType::Owning } {
+        std::memcpy(payload.get(), span_.span.data(), span_.span.size());
+    }
+
+    Payload(NonOwning span_)
+        : payload {}
+        , span { span_.span }
+        , type { PayloadType::NonOwning } { }
+
+public:
+    static Payload CreateOwning(const std::span<const unsigned char> span_) {
+        return Payload { Owning { span_ } };
+    }
+
+    static Payload CreateOwning(const std::string_view str) {
+        return Payload { Owning { std::span<const unsigned char> { reinterpret_cast<const unsigned char*>(str.data()), str.length() } } };
+    }
+
+    static Payload CreateNonOwning(const std::span<const unsigned char> span_) {
+        return Payload { NonOwning { span_ } };
+    }
+    static Payload CreateNonOwning(const std::string_view str) {
+        return Payload { NonOwning { std::span<const unsigned char> { reinterpret_cast<const unsigned char*>(str.data()), str.length() } } };
+    }
+
+    Payload()
+        : type { PayloadType::Owning } { }
+
+    Payload(const std::size_t size)
+        : payload { std::make_unique<unsigned char[]>(size) }
+        , span { payload.get(), size }
+        , type { PayloadType::Owning } { }
+
+    Payload(Payload&& o)
+        : payload { std::move(o.payload) }
+        , span { o.span }
+        , type { o.type } { }
 };
 
 }

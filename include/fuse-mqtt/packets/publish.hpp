@@ -22,19 +22,12 @@ struct PUBLISH_QOS_0 {
 
     PUBLISH_QOS_0 () = default;
 
-    PUBLISH_QOS_0(const std::string_view topicName_, const std::span<const unsigned char> data)
+    PUBLISH_QOS_0(const std::string_view topicName_, Payload&& payload_)
         : DUP { false }
         , QoS { 0 }
         , Retain { false }
         , topicName { topicName_ }
-        , payload { data } {}
-
-    PUBLISH_QOS_0(const std::string_view topicName_, const std::string_view str)
-        : DUP { false }
-        , QoS { 0 }
-        , Retain { false }
-        , topicName { topicName_ }
-        , payload { str } {}
+        , payload { std::move(payload_) } {}
 };
 
 struct PUBLISH_QOS_1 {
@@ -51,21 +44,13 @@ struct PUBLISH_QOS_1 {
 
     PUBLISH_QOS_1 () = default;
 
-    PUBLISH_QOS_1(const std::string_view topicName_, const std::span<const unsigned char> data, const uint16_t packet_id)
+    PUBLISH_QOS_1(const std::string_view topicName_, Payload&& payload_, const uint16_t packet_id)
         : DUP { false }
         , QoS { 1 }
         , Retain { false }
         , topicName { topicName_ }
         , packetIdentifier { packet_id }
-        , payload { data } {}
-
-    PUBLISH_QOS_1(const std::string_view topicName_, const std::string_view str, const uint16_t packet_id)
-        : DUP { false }
-        , QoS { 1 }
-        , Retain { false }
-        , topicName { topicName_ }
-        , packetIdentifier { packet_id }
-        , payload { str } {}
+        , payload { std::move(payload_) } {}
 };
 
 struct PUBLISH_QOS_2 {
@@ -82,21 +67,13 @@ struct PUBLISH_QOS_2 {
 
     PUBLISH_QOS_2 () = default;
 
-    PUBLISH_QOS_2(const std::string_view topicName_, const std::span<const unsigned char> data, const uint16_t packet_id)
+    PUBLISH_QOS_2(const std::string_view topicName_, Payload&& payload_, const uint16_t packet_id)
         : DUP { false }
         , QoS { 2 }
         , Retain { false }
         , topicName { topicName_ }
         , packetIdentifier { packet_id }
-        , payload { data } {}
-
-    PUBLISH_QOS_2(const std::string_view topicName_, const std::string_view str, const uint16_t packet_id)
-        : DUP { false }
-        , QoS { 2 }
-        , Retain { false }
-        , topicName { topicName_ }
-        , packetIdentifier { packet_id }
-        , payload { str } {}
+        , payload { std::move(payload_) } {}
 };
 
 }

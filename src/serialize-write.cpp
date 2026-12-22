@@ -38,7 +38,7 @@ namespace serialize {
         return bytes_written;
     }
 
-    std::size_t write(const std::span<unsigned char>& val, std::span<unsigned char>& buffer) { 
+    std::size_t write(const std::span<const unsigned char>& val, std::span<unsigned char>& buffer) { 
         std::copy(std::begin(val), std::end(val), std::begin(buffer));
         buffer = buffer.subspan(val.size());
 
