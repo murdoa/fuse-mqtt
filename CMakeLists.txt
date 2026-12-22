@@ -19,7 +19,6 @@ if(CMAKE_CXX_COMPILER_ID MATCHES ".*Clang")
   if(ENABLE_BUILD_WITH_TIME_TRACE)
     target_compile_options(fuse_mqtt_options INTERFACE -ftime-trace)
   endif()
-
 else()
   target_compile_options(fuse_mqtt_options INTERFACE -fconcepts)
 endif()

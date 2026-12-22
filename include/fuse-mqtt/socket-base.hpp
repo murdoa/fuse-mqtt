@@ -19,18 +19,18 @@ BETTER_ENUM(SocketConnectStage,
 
 namespace detail {
     template< class T, class U >
-    concept SameHelper = std::is_same_v<T, U>;
+    concept bool SameHelper = std::is_same<T, U>::value;
 }
  
 template< class T, class U >
-concept same_as = detail::SameHelper<T, U> && detail::SameHelper<U, T>;
+concept bool same_as = detail::SameHelper<T, U> && detail::SameHelper<U, T>;
 
 void CallbackSigConnect(const boost::system::error_code& err, const SocketConnectStage stage) { (void)err; (void)stage; }
 void CallbackSigRead(const boost::system::error_code& err, std::size_t bytes_read) { (void)err; (void)bytes_read;}
 void CallbackSigWrite(const boost::system::error_code& err, std::size_t bytes_transferred) { (void)err; (void)bytes_transferred;}
 
 template <typename T>
-concept SocketWrapper = requires(T x) {
+concept bool SocketWrapper = requires(T x) {
     typename T::executor_type;
     { x.create() } -> same_as<bool>;
     { x.close() } -> same_as<void>;
@@ -41,7 +41,7 @@ concept SocketWrapper = requires(T x) {
 };
 
 template<typename T>
-concept SocketConnectCallback = requires (T x) {
+concept bool SocketConnectCallback = requires (T x) {
     { x(boost::system::error_code{}, SocketConnectStage{}) };
 };
 

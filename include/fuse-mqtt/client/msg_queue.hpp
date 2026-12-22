@@ -12,7 +12,7 @@
 namespace fusemqtt {
 
 template <typename T>
-concept PublishPacket = std::is_base_of_v<PUBLISH_BASE, T> && std::is_convertible_v<const volatile T*, const volatile PUBLISH_BASE*>;
+concept bool PublishPacket = std::is_base_of_v<PUBLISH_BASE, T> && std::is_convertible_v<const volatile T*, const volatile PUBLISH_BASE*>;
 
 namespace chrono = std::chrono;
 
