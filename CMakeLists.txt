@@ -50,6 +50,7 @@ include(cmake/StaticAnalyzers.cmake)
 
 option(FUSE_MQTT_ENABLE_TESTING "Enable Test Builds" OFF)
 option(FUSE_MQTT_BUILD_APP "Enable app build" OFF)
+option(FUSE_MQTT_BUILD_BENCHMARK "Enable benchmark build" OFF)
 
 # Include FetchContent for depedencies
 include(FetchContent)
@@ -104,10 +105,15 @@ add_subdirectory(src)
 if(FUSE_MQTT_ENABLE_TESTING)
   enable_testing()
   message("Building Tests.")
-  #add_subdirectory(tests)
+  add_subdirectory(tests)
 endif()
 
 if(FUSE_MQTT_BUILD_APP)
   message("Building APP.")
   add_subdirectory(src_app)
+endif()
+
+if(FUSE_MQTT_BUILD_BENCHMARK)
+  message("Building Benchmark.")
+  add_subdirectory(src_benchmark)
 endif()
