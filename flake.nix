@@ -33,7 +33,7 @@
 
         devShells.default = pkgs.mkShell {
           inputsFrom = [ fuse-mqtt ];
-          packages = [ pkgs.catch2_3 pkgs.mosquitto pkgs.gbenchmark pkgs.clang-tools pkgs.gdb ];
+          packages = [ pkgs.catch2_3 pkgs.mosquitto pkgs.clang-tools pkgs.gdb ];
         };
       });
 }

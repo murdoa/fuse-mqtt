@@ -9,6 +9,7 @@ namespace {
 std::atomic<std::uint64_t> g_allocs { 0 };
 std::atomic<std::uint64_t> g_frees { 0 };
 std::atomic<std::int64_t> g_live { 0 };
+std::atomic<std::int64_t> g_peak { 0 };
 
 void* counted_alloc(std::size_t size, std::size_t align) {
     if (size == 0)
@@ -22,7 +23,10 @@ void* counted_alloc(std::size_t size, std::size_t align) {
     }
     if (p) {
         g_allocs.fetch_add(1, std::memory_order_relaxed);
-        g_live.fetch_add(static_cast<std::int64_t>(malloc_usable_size(p)), std::memory_order_relaxed);
+        const auto sz = static_cast<std::int64_t>(malloc_usable_size(p));
+        const auto live = g_live.fetch_add(sz, std::memory_order_relaxed) + sz;
+        auto peak = g_peak.load(std::memory_order_relaxed);
+        while (live > peak && !g_peak.compare_exchange_weak(peak, live, std::memory_order_relaxed)) { }
     }
     return p;
 }
@@ -38,8 +42,9 @@ void counted_free(void* p) noexcept {
 
 namespace alloc_counter {
 Snapshot snapshot() {
-    return { g_allocs.load(), g_frees.load(), g_live.load() };
+    return { g_allocs.load(), g_frees.load(), g_live.load(), g_peak.load() };
 }
+void reset_peak() { g_peak.store(g_live.load()); }
 }
 
 void* operator new(std::size_t n) {
