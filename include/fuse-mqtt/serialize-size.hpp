@@ -37,7 +37,7 @@ namespace serialize {
         return size(val.value);
     }
 
-    constexpr std::size_t size(const std::string& val) {
+    std::size_t size(const std::string& val) {
         const uint16_t len = static_cast<uint16_t>(val.length());
         return serialize::size(len) + val.length();
     }

@@ -3,11 +3,26 @@
 
 #include <span>
 #include <string_view>
+#include <memory>
 
 #include "better-enums/enum.hpp"
 
 
 namespace fusemqtt {
+
+
+template <typename T, typename Parameter>
+class NamedType {
+public:
+    explicit NamedType(T const& value)
+        : value_(value) { }
+    explicit NamedType(T&& value)
+        : value_(std::move(value)) { }
+    T& get() { return value_; }
+    T const& get() const { return value_; }
+private:
+    T value_;
+};
 
 BETTER_ENUM(QoS_t, int, QoS0, QoS1, QoS2)
 
@@ -108,7 +123,7 @@ struct FixedHeader {
         bitfield.bits.type = packet.packet_type;
 
         if constexpr (T::packet_type == PacketType_impl::PUBLISH) {
-            bitfield.bits.flags = static_cast<uint8_t>(static_cast<uint8_t>(packet.DUP << 3) | ((packet.QoS & 0x3) << 1) | static_cast<uint8_t>(packet.Retain));
+            bitfield.bits.flags = static_cast<uint8_t>(static_cast<uint8_t>(packet.DUP << 3) | ((packet.QoS & 0x3) << 1) | static_cast<uint8_t>(packet.Retain)) & 0xF;
         } else {
             bitfield.bits.flags = get_fixed_header_flags(packet.packet_type);
         }
@@ -143,6 +158,6 @@ struct Payload {
         }
 };
 
-};
+}
 
 #endif

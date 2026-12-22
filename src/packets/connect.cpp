@@ -15,7 +15,7 @@ CONNECT::CONNECT(const std::string client_id_, const bool clean_session_, const 
 
     if (will_) {
         flags.bits.will_flag = true;
-        flags.bits.will_qos = will_->QOS;
+        flags.bits.will_qos = will_->QOS & 0x3;
         flags.bits.will_retain = will_->retain;
     } else {
         flags.bits.will_flag = false;

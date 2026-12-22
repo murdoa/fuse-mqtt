@@ -70,8 +70,8 @@ TEST_CASE("Serialize sizer Enum", "Serialize sizer") {
 
 #include <fuse-mqtt/better-enums/enum.hpp>
 
-BETTER_ENUM(TestBetterEnum1_uint8_t, uint8_t, A, B, C);
-BETTER_ENUM(TestBetterEnum2_uint32_t, uint32_t, A, B, C);
+BETTER_ENUM(TestBetterEnum1_uint8_t, uint8_t, A, B, C)
+BETTER_ENUM(TestBetterEnum2_uint32_t, uint32_t, A, B, C)
 
 TEST_CASE("Serialize sizer Better Enum", "Serialize sizer") {
 

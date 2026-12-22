@@ -19,6 +19,9 @@ if(CMAKE_CXX_COMPILER_ID MATCHES ".*Clang")
   if(ENABLE_BUILD_WITH_TIME_TRACE)
     target_compile_options(fuse_mqtt_options INTERFACE -ftime-trace)
   endif()
+
+else()
+  target_compile_options(fuse_mqtt_options INTERFACE -fconcepts)
 endif()
 
 # Link this 'library' to use the warnings specified in CompilerWarnings.cmake
@@ -71,7 +74,7 @@ ADD_LIB(LIB_ID           spdlog::spdlog
         GIT_TAG         b3560d15671d36bc7c176439f1367c0938bc810f)
                 
 # Find Boost
-find_package(Boost 1.7.2 REQUIRED)
+find_package(Boost 1.78 REQUIRED)
 target_link_libraries(fuse_mqtt_libs INTERFACE Boost::headers)
 
 
