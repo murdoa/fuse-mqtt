@@ -38,7 +38,7 @@ class MQTTClient : public std::enable_shared_from_this<MQTTClient<Socket>> {
 
     boost::asio::deadline_timer timer_keepAlive_send;
 
-    unsigned char write_buffer[1024];
+    unsigned char write_buffer[8388800];
     unsigned char read_buffer[8192];
 
 public:
