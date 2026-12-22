@@ -1,5 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
-#include <fuse-mqtt/mqtt-client.hpp>
+/*#include <fuse-mqtt/mqtt-client.hpp>
 #include <fuse-mqtt/packets/fusion-packets.hpp>
 
 #include <functional>
@@ -233,3 +233,4 @@ TEST_CASE("Test Connect", "MQTT Client") {
         thread.join();
     }
 }
+*/

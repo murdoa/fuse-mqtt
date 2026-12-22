@@ -5,6 +5,9 @@
 #include "size.hpp"
 #include "write.hpp"
 
+#include "../types.hpp"
+#include "../packets/fusion-packets.hpp"
+
 namespace fusemqtt {
 
 namespace serialize {
@@ -30,18 +33,54 @@ namespace serialize {
             return {};
     }
 
-    template <typename T>
-    std::optional<T> read_create(const std::span<unsigned char> buffer) {
+
+    template <typename T, typename Visitor>
+    void read_packet_impl(std::span<unsigned char>& buffer, Visitor& visitor) {
         T t {};
-        std::span<unsigned char> buffer_copy = buffer;
-        if (read(t, buffer_copy))
-            return { t };
-        else
-            return {};
+        if (read(t, buffer))
+            return visitor(t);
     }
 
+    template <typename Visitor>
+    void read_packet(PacketType type, std::span<unsigned char>& buffer, Visitor& visitor) {
+        switch (type) {
+        case +PacketType::CONNACK:
+            read_packet_impl<packets::CONNACK>(buffer, visitor);
+            break;
+        case +PacketType::PINGRESP:
+            read_packet_impl<packets::PINGRESP>(buffer, visitor);
+            break;
+        case +PacketType::PUBACK:
+            read_packet_impl<packets::PUBACK>(buffer, visitor);
+            break;
+        case +PacketType::PUBREC:
+            read_packet_impl<packets::PUBREC>(buffer, visitor);
+            break;
+        case +PacketType::PUBREL:
+            read_packet_impl<packets::PUBREL>(buffer, visitor);
+            break;
+        case +PacketType::PUBCOMP:
+            read_packet_impl<packets::PUBCOMP>(buffer, visitor);
+            break;
+        default:
+            visitor(fmt::format("Received packet handle not implemented: {}", type._to_string()));
+            break;
+        }
+    }
+
+
+
+template <typename T>
+std::optional<T> read_create(const std::span<unsigned char> buffer) {
+    T t {};
+    std::span<unsigned char> buffer_copy = buffer;
+    if (read(t, buffer_copy))
+        return { t };
+    else
+        return {};
 }
 
+}
 }
 
 #endif

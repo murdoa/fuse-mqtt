@@ -7,6 +7,7 @@
 
 #include "socket-base.hpp"
 
+
 namespace fusemqtt {
 
 namespace ssl = boost::asio::ssl;

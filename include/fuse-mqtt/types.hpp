@@ -9,7 +9,10 @@
 
 #include <spdlog/spdlog.h>
 
+#include "concept_.hpp"
+
 namespace fusemqtt {
+
 
 template <typename T, typename Parameter>
 class NamedType {
@@ -106,13 +109,13 @@ constexpr uint8_t get_fixed_header_flags(const PacketType_impl type) {
 }
 
 template <typename T>
-concept MQTTPacket = requires(T x) { x.packet_type; };
+concept_ MQTTPacket = requires(T x) { x.packet_type; };
 
 struct FixedHeader {
     union {
         struct {
             uint8_t flags : 4;
-            PacketType_impl type : 4;
+            uint8_t type : 4;
         } bits;
         uint8_t value;
     } bitfield;
@@ -121,7 +124,7 @@ struct FixedHeader {
 
     template <MQTTPacket T>
     FixedHeader(const T& packet) {
-        bitfield.bits.type = packet.packet_type;
+        bitfield.bits.type = static_cast<uint8_t>(packet.packet_type) & 0xF;
 
         if constexpr (T::packet_type == PacketType_impl::PUBLISH) {
             bitfield.bits.flags = static_cast<uint8_t>(static_cast<uint8_t>(packet.DUP << 3) | ((packet.QoS._to_integral() & 0x3) << 1) | static_cast<uint8_t>(packet.Retain)) & 0xF;
@@ -131,7 +134,7 @@ struct FixedHeader {
     }
 
     auto get_packet_type() const {
-        return PacketType::_from_index_nothrow(static_cast<uint8_t>(bitfield.bits.type));
+        return PacketType::_from_index_nothrow(bitfield.bits.type);
     }
 };
 
