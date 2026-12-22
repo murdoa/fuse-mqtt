@@ -9,3 +9,6 @@ target_include_directories(fuse_mqtt PUBLIC "${PROJECT_SOURCE_DIR}/include")
 target_link_libraries(fuse_mqtt PUBLIC  fuse_mqtt_options
                                         fuse_mqtt_warnings
                                         fuse_mqtt_libs)
+include(GNUInstallDirs)
+install(TARGETS fuse_mqtt ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(DIRECTORY "${PROJECT_SOURCE_DIR}/include/" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})

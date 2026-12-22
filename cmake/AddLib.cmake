@@ -4,7 +4,7 @@ function(ADD_LIB)
     cmake_parse_arguments(
         ADD_LIB # PREFIX
         "" # BOOLEAN
-        "LIB_ID;SUBDIR_NAME;GIT_REPOSITORY;GIT_TAG" # MONOVALUES
+        "LIB_ID;SUBDIR_NAME;GIT_REPOSITORY;GIT_TAG;PACKAGE" # MONOVALUES
         "" # MULTIVALUES
         ${ARGN} #ARGUMENTS
     )
@@ -19,6 +19,14 @@ function(ADD_LIB)
     endif()
     if(NOT ADD_LIB_GIT_TAG)
         message(FATAL_ERROR "You must provide a git tag")
+    endif()
+
+    # Prefer an installed package (e.g. provided by Nix) when one is named
+    if(ADD_LIB_PACKAGE AND NOT TARGET ${ADD_LIB_LIB_ID})
+      find_package(${ADD_LIB_PACKAGE} CONFIG QUIET)
+      if(TARGET ${ADD_LIB_LIB_ID})
+        message(STATUS "${ADD_LIB_LIB_ID} found as installed package ${ADD_LIB_PACKAGE}")
+      endif()
     endif()
 
     if(NOT TARGET ${ADD_LIB_LIB_ID})

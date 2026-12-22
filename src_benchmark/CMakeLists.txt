@@ -9,6 +9,7 @@ target_link_libraries(${BENCH_TARGET} PRIVATE fuse_mqtt_warnings fuse_mqtt_optio
 set(BENCHMARK_ENABLE_GTEST_TESTS OFF)
 set(BENCHMARK_ENABLE_TESTING OFF)
 ADD_LIB(LIB_ID          benchmark::benchmark
+        PACKAGE         benchmark
         SUBDIR_NAME     "benchmark"
         GIT_REPOSITORY  https://github.com/google/benchmark.git
         GIT_TAG         57b2bfa)
