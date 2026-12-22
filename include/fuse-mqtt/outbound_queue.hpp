@@ -1,0 +1,299 @@
+#ifndef FUSE_MQTT_OUTBOUND_QUEUE_HPP
+#define FUSE_MQTT_OUTBOUND_QUEUE_HPP
+
+// Fixed-capacity store for outgoing PUBLISH packets.
+//
+// All memory is allocated in the constructor: `slots` slots of `slot_size`
+// bytes each. A message is encoded straight into a slot (one copy of the
+// caller's topic and payload) and stays there until it is written (QoS 0) or
+// acknowledged (QoS 1).
+//
+// Messages are kept on two intrusive FIFO lists:
+//   pending  - waiting to be written, in publish order
+//   inflight - being written, or written and awaiting PUBACK (QoS 1)
+// Messages are written in FIFO order, so every inflight message is older than
+// every pending one.
+//
+// Not thread-safe: the client serializes access with a mutex.
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <stdexcept>
+
+#include "codec.hpp"
+#include "packet_ids.hpp"
+
+namespace fusemqtt {
+
+enum class OverflowPolicy {
+    DropOldest, // evict the oldest message not currently being written
+    RejectNew,  // refuse the new message
+    Block,      // make publish() wait until there is room
+};
+
+class OutboundQueue {
+public:
+    using Index = std::uint32_t;
+    static constexpr Index npos = 0xFFFFFFFFu;
+
+    enum class State : std::uint8_t { Free, Pending, Writing, AwaitAck };
+
+    struct Counters {
+        std::uint64_t enqueued = 0;
+        std::uint64_t dropped_overflow = 0;     // evicted by DropOldest
+        std::uint64_t dropped_on_disconnect = 0; // QoS 0 lost mid-write when the connection dropped
+        std::uint64_t acked = 0;
+        std::uint64_t unknown_acks = 0;
+        std::uint64_t resent = 0;
+    };
+
+    OutboundQueue(std::size_t slots, std::size_t slot_size)
+        : slot_count_ { static_cast<Index>(slots) }
+        , slot_size_ { slot_size }
+        , storage_ { std::make_unique<std::uint8_t[]>(slots * slot_size) }
+        , meta_ { std::make_unique<Meta[]>(slots) } {
+        if (slots == 0 || slots > PacketIds::capacity / 2)
+            throw std::invalid_argument("OutboundQueue: slots must be in 1..32767");
+        if (slot_size < 8)
+            throw std::invalid_argument("OutboundQueue: slot_size too small");
+        for (Index i = 0; i < slot_count_; ++i)
+            meta_[i].next = i + 1 < slot_count_ ? i + 1 : npos;
+        free_head_ = 0;
+    }
+
+    std::size_t slot_size() const { return slot_size_; }
+    std::size_t capacity() const { return slot_count_; }
+    std::size_t size() const { return used_; }
+    bool full() const { return free_head_ == npos; }
+    bool empty() const { return used_ == 0; }
+    bool has_pending() const { return pending_.head != npos; }
+    const Counters& counters() const { return counters_; }
+
+    // Result of trying to reserve a slot.
+    enum class Reserve { Ok, Evicted, Full };
+
+    // Reserve a slot, evicting the oldest message if `evict` is set and the
+    // queue is full. On success `out` names a slot that must be passed to
+    // commit() or release().
+    Reserve reserve(bool evict, PacketIds& ids, Index& out) {
+        Reserve result = Reserve::Ok;
+        if (free_head_ == npos) {
+            if (!evict || !evict_oldest(ids))
+                return Reserve::Full;
+            result = Reserve::Evicted;
+        }
+        out = free_head_;
+        free_head_ = meta_[out].next;
+        meta_[out] = Meta {};
+        ++used_;
+        return result;
+    }
+
+    std::span<std::uint8_t> slot_data(Index i) { return { storage_.get() + std::size_t { i } * slot_size_, slot_size_ }; }
+
+    // Make a reserved slot holding an encoded PUBLISH of `len` bytes pending.
+    void commit(Index i, std::size_t len, std::uint8_t qos, std::uint16_t packet_id) {
+        Meta& m = meta_[i];
+        m.len = static_cast<std::uint32_t>(len);
+        m.qos = qos;
+        m.packet_id = packet_id;
+        m.state = State::Pending;
+        push_back(pending_, i);
+        ++counters_.enqueued;
+    }
+
+    // Return a reserved slot that was not committed.
+    void release(Index i) { free_slot(i); }
+
+    // Move up to `max` pending messages (at most `max_bytes` in total, but
+    // always at least one) to inflight/Writing. Writes their indexes to `out`.
+    std::size_t take_for_write(Index* out, std::size_t max, std::size_t max_bytes) {
+        std::size_t n = 0;
+        std::size_t bytes = 0;
+        while (n < max && pending_.head != npos) {
+            const Index i = pending_.head;
+            if (n > 0 && bytes + meta_[i].len > max_bytes)
+                break;
+            unlink(pending_, i);
+            push_back(inflight_, i);
+            meta_[i].state = State::Writing;
+            bytes += meta_[i].len;
+            out[n++] = i;
+        }
+        return n;
+    }
+
+    std::span<const std::uint8_t> encoded(Index i) const {
+        return { storage_.get() + std::size_t { i } * slot_size_, meta_[i].len };
+    }
+
+    // A write containing these slots completed successfully.
+    void write_done(const Index* items, std::size_t n, PacketIds& ids) {
+        for (std::size_t k = 0; k < n; ++k) {
+            const Index i = items[k];
+            Meta& m = meta_[i];
+            if (m.state != State::Writing)
+                continue; // evicted while writing is impossible, but be safe
+            if (m.qos == 0 || m.acked_early) {
+                if (m.qos > 0)
+                    ids.release(m.packet_id);
+                unlink(inflight_, i);
+                free_slot(i);
+            } else {
+                m.state = State::AwaitAck;
+            }
+        }
+    }
+
+    // PUBACK received. Returns true if it matched an inflight message.
+    bool ack(std::uint16_t packet_id, PacketIds& ids) {
+        for (Index i = inflight_.head; i != npos; i = meta_[i].next) {
+            Meta& m = meta_[i];
+            if (m.qos == 0 || m.packet_id != packet_id)
+                continue;
+            ++counters_.acked;
+            if (m.state == State::Writing) {
+                m.acked_early = true; // free when the write completes
+            } else {
+                ids.release(m.packet_id);
+                unlink(inflight_, i);
+                free_slot(i);
+            }
+            return true;
+        }
+        ++counters_.unknown_acks;
+        return false;
+    }
+
+    // The connection was lost. QoS 1 messages that were written but not
+    // acknowledged go back to the front of the pending list, in order, with
+    // the DUP flag set. QoS 0 messages caught mid-write are dropped.
+    void connection_lost(PacketIds& ids) {
+        Index i = inflight_.tail;
+        while (i != npos) {
+            const Index prev = meta_[i].prev;
+            Meta& m = meta_[i];
+            unlink(inflight_, i);
+            if (m.qos == 0) {
+                ++counters_.dropped_on_disconnect;
+                free_slot(i);
+            } else if (m.acked_early) {
+                ids.release(m.packet_id);
+                free_slot(i);
+            } else {
+                storage_[std::size_t { i } * slot_size_] |= codec::publish_dup_flag;
+                m.state = State::Pending;
+                push_front(pending_, i);
+                ++counters_.resent;
+            }
+            i = prev;
+        }
+    }
+
+    // Drop every message (used by a clean-session connect if requested).
+    void clear(PacketIds& ids) {
+        while (inflight_.head != npos)
+            drop(inflight_, inflight_.head, ids);
+        while (pending_.head != npos)
+            drop(pending_, pending_.head, ids);
+    }
+
+    State state(Index i) const { return meta_[i].state; }
+
+private:
+    struct Meta {
+        std::uint32_t len = 0;
+        std::uint16_t packet_id = 0;
+        std::uint8_t qos = 0;
+        State state = State::Free;
+        bool acked_early = false;
+        Index prev = npos;
+        Index next = npos;
+    };
+
+    struct List {
+        Index head = npos;
+        Index tail = npos;
+    };
+
+    bool evict_oldest(PacketIds& ids) {
+        // Oldest first: inflight messages awaiting ack, then pending ones.
+        // Messages currently being written cannot be evicted.
+        for (Index i = inflight_.head; i != npos; i = meta_[i].next) {
+            if (meta_[i].state == State::AwaitAck) {
+                drop(inflight_, i, ids);
+                ++counters_.dropped_overflow;
+                return true;
+            }
+        }
+        if (pending_.head != npos) {
+            drop(pending_, pending_.head, ids);
+            ++counters_.dropped_overflow;
+            return true;
+        }
+        return false;
+    }
+
+    void drop(List& l, Index i, PacketIds& ids) {
+        if (meta_[i].qos > 0)
+            ids.release(meta_[i].packet_id);
+        unlink(l, i);
+        free_slot(i);
+    }
+
+    void free_slot(Index i) {
+        meta_[i] = Meta {};
+        meta_[i].next = free_head_;
+        free_head_ = i;
+        --used_;
+    }
+
+    void push_back(List& l, Index i) {
+        meta_[i].prev = l.tail;
+        meta_[i].next = npos;
+        if (l.tail != npos)
+            meta_[l.tail].next = i;
+        else
+            l.head = i;
+        l.tail = i;
+    }
+
+    void push_front(List& l, Index i) {
+        meta_[i].prev = npos;
+        meta_[i].next = l.head;
+        if (l.head != npos)
+            meta_[l.head].prev = i;
+        else
+            l.tail = i;
+        l.head = i;
+    }
+
+    void unlink(List& l, Index i) {
+        Meta& m = meta_[i];
+        if (m.prev != npos)
+            meta_[m.prev].next = m.next;
+        else
+            l.head = m.next;
+        if (m.next != npos)
+            meta_[m.next].prev = m.prev;
+        else
+            l.tail = m.prev;
+        m.prev = m.next = npos;
+    }
+
+    Index slot_count_;
+    std::size_t slot_size_;
+    std::unique_ptr<std::uint8_t[]> storage_;
+    std::unique_ptr<Meta[]> meta_;
+    Index free_head_ = npos;
+    std::size_t used_ = 0;
+    List pending_;
+    List inflight_;
+    Counters counters_;
+};
+
+} // namespace fusemqtt
+
+#endif

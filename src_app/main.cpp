@@ -1,88 +1,91 @@
-#include <fmt/format.h>
+// fuse-mqtt example: publish a reading every second and print messages
+// received on a topic filter.
+//
+//   fuse_mqtt_app [--host H] [--port P] [--id CLIENT_ID] [--sub FILTER] [--pub TOPIC]
+
+#include <chrono>
+#include <csignal>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <thread>
 
 #include <fuse-mqtt/client.hpp>
-#include <fuse-mqtt/socket/tcp-socket.hpp>
 
-using boost::asio::ip::tcp;
-//namespace ssl = boost::asio::ssl;
-namespace krn = std::chrono;
+namespace {
+volatile std::sig_atomic_t g_stop = 0;
+void on_signal(int) { g_stop = 1; }
 
+void usage(const char* argv0) {
+    std::fprintf(stderr, "usage: %s [--host H] [--port P] [--id CLIENT_ID] [--sub FILTER] [--pub TOPIC]\n", argv0);
+}
+}
 
-int main(void) {
-    //const std::string host = "mqtt.phasora.io";
-    //const std::string port = "443";
-    //const std::string host = "192.168.1.202";
+int main(int argc, char** argv) {
+    fusemqtt::ClientOptions opts;
+    opts.client_id = "fuse-mqtt-app";
+    std::string sub_filter = "fuse-mqtt/#";
+    std::string pub_topic = "fuse-mqtt/app/reading";
 
-    // Change waiting to connect logging if servernnot available
-    const std::string host = "192.168.0.17";
-    const std::string port = "1883";
-    
-    boost::asio::io_context io_context;
-    boost::asio::executor_work_guard<boost::asio::io_context::executor_type> work_guard(io_context.get_executor());
-
-    auto thread = std::thread([&]() {
-        io_context.run();
-    });
-
-    auto connectInfo = fusemqtt::ConnectionInfo{host, port, "clientID", true, 10, { { 1, "/Will", "Message", false } }, {}, {}};
-    auto socket = fusemqtt::TCPSocket{io_context};
-    auto client = fusemqtt::CreateClient(io_context, socket, connectInfo);  
-
-    using ClientType = std::remove_pointer<decltype(client.get())>::type;
-
-    client->register_connect_callback([](void* client_ptr, const bool success, const std::string_view err, void*) {
-        ClientType& client_ = *reinterpret_cast<ClientType*>(client_ptr);
-
-        if (success)
-            spdlog::info("Sucessfully connected to MQTT Broker {}:{}", client_.connectionInfo.host, client_.connectionInfo.port);
-        else 
-            spdlog::error("Connection to MQTT Broker failed {}", err);
-
-    }, nullptr);
-
-    client->register_disconnect_callback([](void*, const bool planned, const std::string_view err, void*) {
-        if (planned)
-            spdlog::info("Successfully disconnected from MQTT Broker");
-        else
-            spdlog::error("Unexpectedly disconnected from MQTT broker {}", err);
-    }, nullptr);
-
-
-    client->try_connect();
-
-    spdlog::info("Waiting to connect");
-    while(!client->isConnected.load()) { 
-        std::this_thread::sleep_for(krn::milliseconds(100));
-    }
-
-    std::atomic<bool> sent{false};
-    for(unsigned int i = 0; i < 10; i++) {
-        auto str = "ABC";
-        client->send_message_qos1("/topic", str);
-    }
-    std::this_thread::sleep_for(krn::milliseconds(1000));
-
-    /*auto start = krn::steady_clock::now();
-    while(msg_cnt < 50000) { 
-
-        auto s = sent.load();
-        if (s) {
-            sent.store(false);
-             client->send_message("/topic", "msg", [&](){
-                sent.store(true);
-            });
-            msg_cnt++;
+    for (int i = 1; i < argc; ++i) {
+        const auto arg = std::string_view { argv[i] };
+        auto value = [&]() -> std::string {
+            if (i + 1 >= argc) {
+                usage(argv[0]);
+                std::exit(2);
+            }
+            return argv[++i];
+        };
+        if (arg == "--host")
+            opts.host = value();
+        else if (arg == "--port")
+            opts.port = value();
+        else if (arg == "--id")
+            opts.client_id = value();
+        else if (arg == "--sub")
+            sub_filter = value();
+        else if (arg == "--pub")
+            pub_topic = value();
+        else {
+            usage(argv[0]);
+            return 2;
         }
-
-        //std::this_thread::sleep_for(krn::microseconds(1));
     }
-    auto end = krn::steady_clock::now();
-    auto duration = static_cast<double>(krn::duration_cast<krn::microseconds>(end-start).count()) / 1000000.0;*/
 
-    //spdlog::info("Send {} messages in {:.3f}s\t{} msg/s", msg_cnt, duration, msg_cnt / duration);
+    std::signal(SIGINT, on_signal);
+    std::signal(SIGTERM, on_signal);
 
-    client->disconnect();
+    boost::asio::io_context io;
+    auto work = boost::asio::make_work_guard(io);
+    std::thread io_thread([&] { io.run(); });
 
-    work_guard.reset();
-    thread.join();
+    fusemqtt::ClientCallbacks cb;
+    cb.on_connect = [&](bool session_present) {
+        std::printf("connected to %s:%s (session present: %s)\n", opts.host.c_str(), opts.port.c_str(), session_present ? "yes" : "no");
+    };
+    cb.on_connection_lost = [](const boost::system::error_code& ec) {
+        std::printf("connection lost: %s\n", ec.message().c_str());
+    };
+    cb.on_message = [](const fusemqtt::Message& m) {
+        std::printf("%.*s: %.*s\n", static_cast<int>(m.topic.size()), m.topic.data(),
+            static_cast<int>(m.payload.size()), reinterpret_cast<const char*>(m.payload.data()));
+    };
+    auto client = fusemqtt::TcpClient::create(io, opts, cb);
+    client->subscribe(sub_filter, 1);
+    client->start();
+
+    for (unsigned n = 0; !g_stop; ++n) {
+        char payload[32];
+        const int len = std::snprintf(payload, sizeof payload, "reading %u", n);
+        client->publish(pub_topic, std::string_view { payload, static_cast<std::size_t>(len) }, 1);
+        for (int k = 0; k < 10 && !g_stop; ++k)
+            std::this_thread::sleep_for(std::chrono::milliseconds { 100 });
+    }
+
+    client->wait_until_drained(std::chrono::seconds { 2 });
+    client->stop();
+    std::this_thread::sleep_for(std::chrono::milliseconds { 100 });
+    work.reset();
+    io.stop();
+    io_thread.join();
 }

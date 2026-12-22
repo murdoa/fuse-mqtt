@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <chrono>
 #include <csignal>
+#include <fcntl.h>
 #include <cstdlib>
 #include <fstream>
 #include <netinet/in.h>
@@ -112,7 +113,13 @@ void Broker::start() {
         throw std::runtime_error("mosquitto not found (set MOSQUITTO or PATH)");
     std::string c = conf.string();
     char* argv[] = { const_cast<char*>(bin.c_str()), const_cast<char*>("-c"), c.data(), nullptr };
-    if (::posix_spawn(&pid_, bin.c_str(), nullptr, nullptr, argv, environ) != 0) {
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+    const int rc = ::posix_spawn(&pid_, bin.c_str(), &actions, nullptr, argv, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    if (rc != 0) {
         pid_ = -1;
         throw std::runtime_error("failed to spawn mosquitto");
     }

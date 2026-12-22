@@ -43,6 +43,24 @@ Every item is enforced by a test, not by intent.
 QoS 2, MQTT 5, WebSockets, bare-metal microcontrollers. If you need these,
 use Boost.MQTT5.
 
+## Status
+
+The client was rebuilt around fixed-size parts (M2 to M5 landed together):
+
+| Part | File |
+|---|---|
+| MQTT 3.1.1 encoder/decoder on spans | `include/fuse-mqtt/codec.hpp` |
+| Topic validation and `+`/`#` matching | `include/fuse-mqtt/topic.hpp` |
+| Outbound queue, overflow policies, QoS 1 state | `include/fuse-mqtt/outbound_queue.hpp` |
+| Packet id allocator | `include/fuse-mqtt/packet_ids.hpp` |
+| Subscription table | `include/fuse-mqtt/subscription_table.hpp` |
+| Fixed memory for Asio handlers | `include/fuse-mqtt/handler_memory.hpp` |
+| TCP and TLS transports | `include/fuse-mqtt/transport.hpp` |
+| Client | `include/fuse-mqtt/client.hpp` |
+
+Definition-of-done items 1 to 6 are enforced by `tests/integration/test_client.cpp`,
+which `nix build` runs against mosquitto.
+
 ## Milestones
 
 - [x] **M1 Measure.** Allocation-counting test and mosquitto integration
@@ -54,12 +72,12 @@ use Boost.MQTT5.
       unacknowledged messages, losing them. The legacy write path also
       serializes every packet into one shared buffer while earlier writes
       may still be in flight.
-- [ ] **M2 Zero-copy publish.** Serialize PUBLISH straight into a pool slot
+- [x] **M2 Zero-copy publish.** Serialize PUBLISH straight into a pool slot
       (one copy, no `std::string`, no owning payload).
-- [ ] **M3 QoS 1 correctness.** Resend with DUP on reconnect; session present.
-- [ ] **M4 Subscribe.** Packets, fixed subscription table, wildcard matching,
+- [x] **M3 QoS 1 correctness.** Resend with DUP on reconnect; session present.
+- [x] **M4 Subscribe.** Packets, fixed subscription table, wildcard matching,
       receive buffer, oversize skipping, resubscribe on reconnect.
-- [ ] **M5 Overflow policies** and drop and oversize reporting.
+- [x] **M5 Overflow policies** and drop and oversize reporting.
 - [ ] **M6 Cleanup.** Remove `messagepool` v1, CLI arguments for `src_app`,
       stop forcing `-O3`, remove GCC 8 workarounds (`-fconcepts`, tcb_span).
 - [ ] **M7 Benchmark** against Boost.MQTT5 and record the results here.
