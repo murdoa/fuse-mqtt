@@ -9,9 +9,9 @@
 #include <span>
 #include <string_view>
 
-#include <fuse-mqtt/codec.hpp>
-#include <fuse-mqtt/codec5.hpp>
-#include <fuse-mqtt/topic.hpp>
+#include <fuse-mqtt/core/codec.hpp>
+#include <fuse-mqtt/core/codec5.hpp>
+#include <fuse-mqtt/core/topic.hpp>
 
 using namespace fusemqtt;
 

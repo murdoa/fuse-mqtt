@@ -42,7 +42,6 @@ endif()
 # ---- the library (header-only) --------------------------------------------------
 add_library(fuse_mqtt INTERFACE)
 add_library(fuse_mqtt::fuse_mqtt ALIAS fuse_mqtt)
-add_library(murdoa::fuse_mqtt ALIAS fuse_mqtt) # older name
 target_compile_features(fuse_mqtt INTERFACE cxx_std_20)
 target_include_directories(fuse_mqtt INTERFACE
   $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>

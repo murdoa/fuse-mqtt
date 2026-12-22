@@ -63,16 +63,14 @@
 #include <boost/asio/write.hpp>
 
 #include "core/session.hpp"
+#include "core/codec.hpp"
+#include "core/codec5.hpp"
+#include "core/packet_ids.hpp"
+#include "core/topic.hpp"
 #include "core/types.hpp"
-#include "codec.hpp"
-#include "codec5.hpp"
 #include "errors.hpp"
 #include "handler_memory.hpp"
-#include "outbound_queue.hpp"
-#include "packet_ids.hpp"
 #include "spool.hpp"
-#include "subscription_table.hpp"
-#include "topic.hpp"
 #include "transport.hpp"
 
 namespace fusemqtt {

@@ -3,8 +3,8 @@
 #include <string>
 #include <vector>
 
-#include <fuse-mqtt/codec5.hpp>
-#include <fuse-mqtt/wire.hpp>
+#include <fuse-mqtt/core/codec5.hpp>
+#include <fuse-mqtt/core/wire.hpp>
 
 // The Boost.Fusion layer the codecs are built on: a body struct is walked in
 // member order, and each wire type has the format and presence rule wire.hpp

@@ -21,7 +21,7 @@
 #include <boost/asio/read.hpp>
 #include <boost/asio/write.hpp>
 
-#include <fuse-mqtt/codec.hpp>
+#include <fuse-mqtt/core/codec.hpp>
 
 class ScriptBroker {
 public:

@@ -3,9 +3,10 @@
 #include <string>
 #include <vector>
 
-#include <fuse-mqtt/outbound_queue.hpp>
+#include "owned.hpp"
 
 using namespace fusemqtt;
+using test::OutboundQueue;
 using Index = OutboundQueue::Index;
 
 namespace {

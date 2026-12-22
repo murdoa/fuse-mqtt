@@ -7,7 +7,7 @@
 #include <utility>
 #include <vector>
 
-#include <fuse-mqtt/codec5.hpp>
+#include <fuse-mqtt/core/codec5.hpp>
 
 using namespace fusemqtt;
 namespace v5 = fusemqtt::codec::v5;

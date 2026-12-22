@@ -3,7 +3,7 @@
 #include <array>
 #include <vector>
 
-#include <fuse-mqtt/codec.hpp>
+#include <fuse-mqtt/core/codec.hpp>
 
 using namespace fusemqtt;
 using bytes = std::vector<std::uint8_t>;

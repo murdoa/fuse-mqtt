@@ -49,12 +49,12 @@ The client was rebuilt around fixed-size parts (M2 to M5 landed together):
 
 | Part | File |
 |---|---|
-| MQTT 3.1.1 encoder/decoder on spans | `include/fuse-mqtt/codec.hpp` |
-| Boost.Fusion serialization the codecs are built on | `include/fuse-mqtt/wire.hpp` |
-| Topic validation and `+`/`#` matching | `include/fuse-mqtt/topic.hpp` |
-| Outbound queue, overflow policies, QoS 1 state | `include/fuse-mqtt/outbound_queue.hpp` |
-| Packet id allocator | `include/fuse-mqtt/packet_ids.hpp` |
-| Subscription table | `include/fuse-mqtt/subscription_table.hpp` |
+| MQTT 3.1.1 encoder/decoder on spans | `include/fuse-mqtt/core/codec.hpp` |
+| Boost.Fusion serialization the codecs are built on | `include/fuse-mqtt/core/wire.hpp` |
+| Topic validation and `+`/`#` matching | `include/fuse-mqtt/core/topic.hpp` |
+| Outbound queue, overflow policies, QoS 1 state | `include/fuse-mqtt/core/outbound_queue.hpp` |
+| Packet id allocator | `include/fuse-mqtt/core/packet_ids.hpp` |
+| Subscription table | `include/fuse-mqtt/core/subscription_table.hpp` |
 | Fixed memory for Asio handlers | `include/fuse-mqtt/handler_memory.hpp` |
 | TCP and TLS transports | `include/fuse-mqtt/transport.hpp` |
 | Client | `include/fuse-mqtt/client.hpp` |
@@ -189,7 +189,7 @@ plain filters (`$share/...`) without special handling.
       PUBLISH, PUBACK, SUBSCRIBE (options byte), SUBACK, UNSUBSCRIBE,
       UNSUBACK, DISCONNECT, AUTH (decode only). Unit tests from hand-written
       byte vectors; codec fuzzer covers both versions.
-      Done 2026-12-22: `include/fuse-mqtt/codec5.hpp`. One table drives
+      Done 2026-12-22: `include/fuse-mqtt/core/codec5.hpp`. One table drives
       property checks (identifier known, allowed in that packet, type,
       length, range, duplicates); decoders return views only. Encoders share
       one body function for sizing and writing, so the two cannot disagree.
@@ -286,7 +286,7 @@ The project began with a Boost.Fusion serializer (2022) that the 1.0 rebuild
 replaced with hand-written span codecs, because its packet structs owned
 `std::string` copies. Fusion is back without giving anything
 up: packet bodies are structs of views adapted with `BOOST_FUSION_ADAPT_STRUCT`
-(`include/fuse-mqtt/wire.hpp`), and MQTT 5 property sets are associative
+(`include/fuse-mqtt/core/wire.hpp`), and MQTT 5 property sets are associative
 Fusion structs keyed by property identifier. The codec API is unchanged.
 
 - Every packet in both protocols goes through Fusion: CONNECT, PUBLISH, PUBACK,

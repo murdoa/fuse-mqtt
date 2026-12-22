@@ -1,6 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
-#include <fuse-mqtt/topic.hpp>
+#include <fuse-mqtt/core/topic.hpp>
 
 using namespace fusemqtt;
 
