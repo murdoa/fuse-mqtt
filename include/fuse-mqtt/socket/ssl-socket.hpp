@@ -35,9 +35,7 @@ public:
 
     template <SocketConnectCallback Callable>
     void connect(const std::string host, const std::string port, Callable callback) {
-        boost::asio::ip::tcp::resolver::query query(host, port);
-
-        resolver.async_resolve(query, [=, this](const boost::system::error_code& err, boost::asio::ip::tcp::resolver::results_type results) {
+        resolver.async_resolve(host, port, [=, this](const boost::system::error_code& err, boost::asio::ip::tcp::resolver::results_type results) {
             if (err) {
                 callback(err, SocketConnectStage::Resolver);
                 return;

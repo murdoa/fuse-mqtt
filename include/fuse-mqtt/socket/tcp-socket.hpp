@@ -15,6 +15,7 @@ namespace ssl = boost::asio::ssl;
 class TCPSocket : public SocketWrapperBase {
     boost::asio::ip::tcp::resolver resolver;
     boost::asio::ip::tcp::socket socket;
+    boost::system::error_code ec;
 public:
 
     TCPSocket(boost::asio::io_context& io_context_)
@@ -26,23 +27,20 @@ public:
     }
 
     bool create() {
-        close();
         socket = boost::asio::ip::tcp::socket { io_context };
         return true;
     }
 
     template <SocketConnectCallback Callable>
     void connect(const std::string host, const std::string port, Callable callback) {
-        boost::asio::ip::tcp::resolver::query query(host, port);
-
-        resolver.async_resolve(query, [=, this](const boost::system::error_code& err, boost::asio::ip::tcp::resolver::results_type results) {
+        resolver.async_resolve(host, port, [=, this](const boost::system::error_code& err, boost::asio::ip::tcp::resolver::results_type results) {
             if (err) {
                 callback(err, SocketConnectStage::Resolver);
                 return;
             } else {
                 boost::asio::async_connect(socket.lowest_layer(), results, [=](const boost::system::error_code& err1, const boost::asio::ip::tcp::endpoint&) {
                     if (err1) {
-                        callback(err, SocketConnectStage::Connect);
+                        callback(err1, SocketConnectStage::Connect);
                         return;
                     } else {
                         callback({}, SocketConnectStage::Finished);
@@ -54,7 +52,8 @@ public:
 
     void close() {
         if (socket.is_open())
-            socket.close();
+            socket.close(ec);
+        socket = boost::asio::ip::tcp::socket { io_context };
     }
 
     template <typename MutableBufferSequence, typename ReadHandler>

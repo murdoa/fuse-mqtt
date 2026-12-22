@@ -1,13 +1,19 @@
 #ifndef FUSEMQTT_CLIENT_HPP
 #define FUSEMQTT_CLIENT_HPP
 
+#include <algorithm>
 #include <chrono>
 #include <memory>
 
 #include <boost/asio.hpp>
 
+#include "client/buffer.hpp"
+#include "client/messagepoolv2.hpp"
+
 #include "packets/connect.hpp"
-#include "socket-base.hpp"
+#include "socket/socket-base.hpp"
+
+#include <fmt/format.h>
 
 #include "serialize/packet.hpp"
 
@@ -18,45 +24,6 @@ namespace asio = boost::asio;
 
 namespace krn = std::chrono;
 using namespace std::literals;
-
-template <typename std::size_t N>
-struct Buffer {
-    std::unique_ptr<unsigned char[]> buf { new unsigned char[N] };
-    template <typename T>
-    T* get_buf_ptr() {
-        return reinterpret_cast<T*>(buf.get());
-    }
-
-    template <typename T>
-    std::span<T, N / sizeof(T)> get_full_span() {
-        constexpr std::size_t nElements = N / sizeof(T);
-        return std::span<T, N> { reinterpret_cast<T*>(buf.get()), nElements };
-    }
-
-    template <typename T>
-    std::span<T> get_full_dynamic_span() {
-        constexpr std::size_t nElements = N / sizeof(T);
-        return std::span<T> { reinterpret_cast<T*>(buf.get()), nElements };
-    }
-
-    template <typename T>
-    std::span<T> get_span(const std::size_t N1) {
-        if (N1 > N)
-            return std::span<T> { get_buf_ptr<T>(), N };
-        return std::span<T> { get_buf_ptr<T>(), N1 };
-    }
-
-    asio::mutable_buffer get_buffer(const std::size_t N1) {
-        if (N1 > N)
-            return asio::mutable_buffer { get_buf_ptr<void*>(), N };
-        return asio::mutable_buffer { get_buf_ptr<void*>(), N1 };
-    }
-    asio::const_buffer get_buffer_const(const std::size_t N1) {
-        if (N1 > N)
-            return asio::const_buffer { get_buf_ptr<void*>(), N };
-        return asio::const_buffer { get_buf_ptr<void*>(), N1 };
-    }
-};
 
 struct ConnectionInfo {
     const std::string host;
@@ -92,32 +59,34 @@ struct Callback {
     }
 };
 
-
-struct KeepAliveHandler { 
-    asio::deadline_timer timer;
-    const unsigned int keepAliveTime; 
+struct KeepAliveHandler {
+    asio::steady_timer timer;
+    const unsigned int keepAliveTime;
 
     KeepAliveHandler(asio::io_context& io_context_, unsigned int keepAliveTime_)
         : timer { io_context_ }
         , keepAliveTime { keepAliveTime_ } { }
 
-    template<class Callable>
-    void register_(Callable callable) {
-        timer.expires_from_now(boost::posix_time::seconds(keepAliveTime));
+    void register_(auto client) {
+        timer.expires_after(std::chrono::seconds(keepAliveTime));
 
-        timer.async_wait([=,this](const system::error_code& err) {
+        timer.async_wait([=, this](const system::error_code& err) {
             if (err) {
                 return;
             } else {
-                auto client = callable();
-                client->write_packet(packets::PINGREQ{}, [=,this](const bool success, const system::error_code) {
+                client->write_packet(packets::PINGREQ {}, [=, this](const bool success, const system::error_code) {
                     if (success) {
-                        this->register_(callable);
+                        this->register_(client);
                     }
                 });
             }
         });
+    }
 
+    // call on write as keepalive timer should be reset
+    void reset(auto client) {
+        timer.cancel();
+        register_(client);
     }
 
     void deregister() {
@@ -127,7 +96,7 @@ struct KeepAliveHandler {
 
 struct DisconnectHandler {
 
-    asio::deadline_timer timer;
+    asio::steady_timer timer;
     krn::duration<int> delay_time;
     krn::time_point<krn::steady_clock> timeLastAttempted;
     krn::time_point<krn::steady_clock> timeLastConnected;
@@ -148,7 +117,7 @@ struct DisconnectHandler {
             delay_time = 0s;
 
         spdlog::info("Attempting reconnect delay time: {}s", delay_time.count());
-        timer.expires_from_now(boost::posix_time::seconds(delay_time.count()));
+        timer.expires_after(std::chrono::seconds(delay_time.count()));
 
         timer.async_wait([=, this](const system::error_code& err) {
             if (err) {
@@ -177,19 +146,25 @@ public:
     asio::io_context::strand strand;
     Socket& socket;
 
-    Buffer<8192> bufferRead;
-    Buffer<8388800> bufferWrite;
+    Buffer bufferRead { 30720 };
+    Buffer bufferWrite { 8388800 };
 
     ConnectionInfo connectionInfo;
     DisconnectHandler dcHandler;
     KeepAliveHandler keepAliveHandler;
 
-    std::atomic<bool> isConnected{false};
-    std::atomic<unsigned int> writesInProgress{0};
+    std::atomic<bool> isConnected { false };
+    std::atomic<bool> isPlannedDC { false };
+
+    std::atomic<unsigned int> writesInProgress { 0 };
     const unsigned int maxWritesInProgress = 1000; // TODO: quantify
 
     Callback callbackConnect;
     Callback callbackDisconnect;
+
+    uint16_t packet_id = 1;
+
+    TieredMessagePool pool { { 59, 10 }, { 4096, 10 } };
 
 public:
     Client(asio::io_context& io_context_, Socket& socket_, const ConnectionInfo& connectionInfo_)
@@ -198,11 +173,15 @@ public:
         , socket { socket_ }
         , connectionInfo { connectionInfo_ }
         , dcHandler { io_context }
-        , keepAliveHandler {io_context_, connectionInfo_.connectPacket.keep_alive }
+        , keepAliveHandler { io_context_, connectionInfo_.connectPacket.keep_alive }
         , isConnected { false } { }
 
-    void handle_disconnect(const bool call_callback, const bool planned, const std::string reason) {
+    void handle_disconnect(const bool call_callback, const std::string reason) {
+        const bool planned = isPlannedDC.load();
+        isPlannedDC.store(false);
+
         keepAliveHandler.deregister();
+        connectionInfo.connectPacket.flags.bits.clean_session = false;
 
         isConnected.store(false);
         socket.close();
@@ -223,6 +202,20 @@ public:
         callbackDisconnect = Callback(reinterpret_cast<void*>(this), user_data, callback);
     }
 
+    void disconnect() {
+        isPlannedDC.store(true);
+        // socket is not thread safe wrap close in strand
+        asio::post(strand, [me = this->shared_from_this()]() {
+            me->socket.close();
+        });
+    }
+
+    // external facing API sets clean session
+    void start_connect() {
+        connectionInfo.connectPacket.flags.bits.clean_session = true;
+        try_connect();
+    }
+
     // attempt connection to broker
     void try_connect() {
         socket.create();
@@ -232,7 +225,7 @@ public:
                     me->handle_connect();
                 } else {
                     me->callbackConnect(false, fmt::format("{}: {} {}", stage._to_string(), err.value(), err.what()));
-                    me->handle_disconnect(false, false, fmt::format("{}: {} {}", stage._to_string(), err.value(), err.what()));
+                    me->handle_disconnect(false, fmt::format("{}: {} {}", stage._to_string(), err.value(), err.what()));
                 }
             });
     }
@@ -242,7 +235,7 @@ public:
         this->write_packet(connectionInfo.connectPacket, [me = this->shared_from_this()](const bool success, const system::error_code& err) {
             if (!success) {
                 me->callbackConnect(false, fmt::format("Failed to send CONNECT packet {} {}", err.value(), err.what()));
-                me->handle_disconnect(false, false, fmt::format("Failed to send CONNECT packet {} {}", err.value(), err.what()));
+                me->handle_disconnect(false, fmt::format("Failed to send CONNECT packet {} {}", err.value(), err.what()));
             } else {
                 me->start_read_header();
             }
@@ -254,9 +247,9 @@ public:
         asio::async_read(socket, bufferRead.get_buffer(2),
             [me = this->shared_from_this()](const system::error_code& err, std::size_t bytes_transferred) {
                 if (err) {
-                    me->handle_disconnect(true, false, fmt::format("Error reading packet header: {} {}", err.value(), err.what()));
+                    me->handle_disconnect(true, fmt::format("Error reading packet header: {} {}", err.value(), err.what()));
                 } else if (bytes_transferred < 2) {
-                    me->handle_disconnect(true, false, "Attempting to read header less than 2 bytes recv'd.");
+                    me->handle_disconnect(true, "Attempting to read header less than 2 bytes recv'd.");
                 } else {
                     me->handle_read_header(bytes_transferred);
                 }
@@ -265,23 +258,23 @@ public:
 
     // handle packet header
     void handle_read_header(std::size_t bytes_transferred) {
-        auto read_data = bufferRead.get_span<unsigned char>(2);
+        auto read_data = bufferRead.get_span(2);
 
         const auto header = serialize::read_create_consume<FixedHeader>(read_data);
         if (!header) {
-            handle_disconnect(true, false, "Failed to deserialize header");
+            handle_disconnect(true, "Failed to deserialize header");
             return;
         }
 
         const auto payload_len_var = serialize::read_create_consume<VariableByteInteger>(read_data);
         if (!payload_len_var) {
-            handle_disconnect(true, false, "Failed to deserialize payload length");
+            handle_disconnect(true, "Failed to deserialize payload length");
             return;
         }
 
         const auto packet_type = header->get_packet_type();
         if (!packet_type) {
-            handle_disconnect(true, false, "Error packet type unrecognised");
+            handle_disconnect(true, "Error packet type unrecognised");
             return;
         }
 
@@ -290,7 +283,7 @@ public:
         boost::asio::async_read(socket, bufferRead.get_buffer(payload_len),
             [=, me = this->shared_from_this()](const system::error_code& err, const std::size_t bytes_read) {
                 if (err) {
-                    me->handle_disconnect(true, false, fmt::format("Error receiving payload body: {} {}", err.value(), err.what()));
+                    me->handle_disconnect(true, fmt::format("Error receiving payload body: {} {}", err.value(), err.what()));
                 } else {
                     me->handle_payload_body(packet_type.value(), bytes_read);
                 }
@@ -298,34 +291,54 @@ public:
     }
 
     void handle_payload_body(const PacketType type, const std::size_t bytes_read) {
-        auto read_span = bufferRead.get_span<unsigned char>(bytes_read);
+        auto read_span = bufferRead.get_span(bytes_read);
         serialize::read_packet(type, read_span, *this);
         start_read_header();
     }
 
-    void operator()(const packets::CONNACK& err) {
-        spdlog::info("MQTT Client CONNACK recv'd");
-        keepAliveHandler.register_([this](){
-            return this;
-        });
+    void operator()(const packets::CONNACK& packet) {
+        keepAliveHandler.register_(this);
+
         dcHandler.reset_connect_time();
         isConnected.store(true);
         callbackConnect(true, "");
+
+        // TODO: write all non ACK'd packets
+        // TODO: check session present ?
+        if (connectionInfo.connectPacket.flags.bits.clean_session) {
+            pool.clear();
+        } else {
+
+            pool.for_each([&](auto& unsent_msg) {
+                // Set the DUP flag for resend
+                // msg.buffer.get()[0] |= (1<<3);
+                asio::post(strand, [=, me = this->shared_from_this(), packet_id = unsent_msg.packet_id]() {
+                    me->pool.find(packet_id, [&](auto& msg) {
+                        auto buffer_span = msg.payload.get_buffer_const(msg.payload_len);
+                        boost::asio::async_write(me->socket, buffer_span, [=](const boost::system::error_code&, std::size_t) {});
+                    });
+                });
+            });
+        }
     }
 
-    void operator()(const packets::PINGRESP& err) {
+    void operator()(const packets::PINGRESP& packet) {
     }
 
-    void operator()(const packets::PUBACK& err) {
-        spdlog::info("MQTT Client PUBACK recv'd");
+    void operator()(const packets::PUBACK& packet) {
+        asio::post(strand, [=, me = this->shared_from_this(), id = packet.packet_id]() {
+            auto removed = me->pool.remove(id);
+            if (removed == 0)
+                spdlog::error("Not removed {}", id);
+        });
     }
-    void operator()(const packets::PUBREC& err) {
+    void operator()(const packets::PUBREC& packet) {
         spdlog::info("MQTT Client PUBREC recv'd");
     }
-    void operator()(const packets::PUBREL& err) {
+    void operator()(const packets::PUBREL& packet) {
         spdlog::info("MQTT Client PUBREL recv'd");
     }
-    void operator()(const packets::PUBCOMP& err) {
+    void operator()(const packets::PUBCOMP& packet) {
         spdlog::info("MQTT Client PUBCOMP recv'd");
     }
 
@@ -335,16 +348,12 @@ public:
     }
 
     template <MQTTPacket T, typename Callable>
-    bool write_packet(T&& payload, Callable callback) {
-        const auto writesInProgressI = writesInProgress.load();
-        if (writesInProgressI >= maxWritesInProgress) {
-            spdlog::error("MQTT write queue overloaded: {}/{}", writesInProgressI, maxWritesInProgress);
-            return false;
-        }
-
+    bool write_packet_no_check(T&& payload, Callable callback) {
         writesInProgress.fetch_add(1, std::memory_order_seq_cst);
-        strand.post([=, me = this->shared_from_this(), packet = std::move(payload)]() {
-            auto write_span = bufferWrite.get_full_dynamic_span<unsigned char>();
+        asio::post(strand, [me = this->shared_from_this(), packet = std::move(payload), callback = callback]() {
+            me->keepAliveHandler.reset(me.get());
+
+            auto write_span = me->bufferWrite.template get_full_span<unsigned char>();
             std::size_t bytes_written = serialize::write_packet(packet, write_span);
 
             auto buffer_span = me->bufferWrite.get_buffer_const(bytes_written);
@@ -357,9 +366,75 @@ public:
         return true;
     }
 
+    template <MQTTPacket T, typename Callable>
+    bool write_packet(T&& payload, Callable callback) {
+        const auto writesInProgressI = writesInProgress.load();
+        if (writesInProgressI >= maxWritesInProgress) {
+            spdlog::error("MQTT write queue overloaded: {}/{}", writesInProgressI, maxWritesInProgress);
+            return false;
+        }
+        return write_packet_no_check(payload, callback);
+    }
 
-    void send_message(const std::string_view topic, const std::string_view msg) {
-        write_packet(packets::PUBLISH_QOS_0{topic, fusemqtt::Payload::CreateNonOwning(msg)}, [](const bool, const system::error_code& ec){});
+    template <typename Callback>
+    bool send_message_no_check(const std::string_view topic, const std::string_view msg, Callback callback) {
+        write_packet_no_check(packets::PUBLISH_QOS_0 { topic, fusemqtt::Payload::CreateNonOwning(msg) }, [=](const bool, const system::error_code& ec) {
+            callback();
+        });
+        return true;
+    }
+
+    template <typename Callback>
+    bool send_message(const std::string_view topic, const std::string_view msg, Callback callback) {
+        if (topic.length() == 0)
+            return false;
+
+        write_packet(packets::PUBLISH_QOS_0 { topic, fusemqtt::Payload::CreateNonOwning(msg) }, [=](const bool, const system::error_code& ec) {
+            callback();
+        });
+        return true;
+    }
+
+    bool send_message_qos1(const std::string_view topic, const std::string_view msg) {
+        if (topic.length() == 0)
+            return false;
+
+        const auto writesInProgressI = writesInProgress.load();
+        if (writesInProgressI >= maxWritesInProgress) {
+            spdlog::error("MQTT write queue overloaded: {}/{}", writesInProgressI, maxWritesInProgress);
+            return false;
+        }
+
+        writesInProgress.fetch_add(1, std::memory_order_seq_cst);
+        asio::post(strand, [me = this->shared_from_this(), topic, packet = packets::PUBLISH_QOS_1 { topic, fusemqtt::Payload::CreateOwning(msg), 0 }]() mutable {
+            packet.packet_id = me->packet_id++;
+            if (me->packet_id == 0)
+                me->packet_id = 1;
+
+            const auto payload_size = topic.length() + packet.payload.size() + 50;
+
+            const auto lambda_write_buffer = [&](auto& slot) {
+                auto serialize_buf = slot.payload.get_full_span();
+                const std::size_t bytes_written = serialize::write_packet(packet, serialize_buf);
+                slot.payload_len = bytes_written;
+                slot.packet_id = packet.packet_id;
+
+                const auto payload_buf = slot.payload.get_buffer_const(bytes_written);
+                boost::asio::async_write(me->socket, payload_buf,
+                    [=](const boost::system::error_code& err, std::size_t bytes_transferred) {
+                        if (err) {
+                            spdlog::info("{} {}", err.what(), bytes_transferred);
+                            return;
+                        }
+                        me->writesInProgress.fetch_sub(1, std::memory_order_seq_cst);
+                    });
+            };
+
+            if (!me->pool.add_msg(payload_size, lambda_write_buffer))
+                spdlog::error("Not sending packet too big");
+        });
+
+        return true;
     }
 };
 

@@ -32,41 +32,41 @@ namespace packets {
     struct PUBACK {
         constexpr static PacketType_impl packet_type = PacketType_impl::PUBACK;
 
-        uint16_t packetIdentifier;
+        uint16_t packet_id;
 
         PUBACK() = default;
-        PUBACK(const uint16_t packetIdentifier_)
-            : packetIdentifier { packetIdentifier_ } { }
+        PUBACK(const uint16_t packet_id_)
+            : packet_id { packet_id_ } { }
     };
 
     struct PUBCOMP {
         constexpr static PacketType_impl packet_type = PacketType_impl::PUBCOMP;
 
-        uint16_t packetIdentifier;
+        uint16_t packet_id;
 
         PUBCOMP() = default;
-        PUBCOMP(const uint16_t packetIdentifier_)
-            : packetIdentifier { packetIdentifier_ } { }
+        PUBCOMP(const uint16_t packet_id_)
+            : packet_id { packet_id_ } { }
     };
 
     struct PUBREC {
         constexpr static PacketType_impl packet_type = PacketType_impl::PUBREC;
 
-        uint16_t packetIdentifier;
+        uint16_t packet_id;
 
         PUBREC() = default;
-        PUBREC(const uint16_t packetIdentifier_)
-            : packetIdentifier { packetIdentifier_ } { }
+        PUBREC(const uint16_t packet_id_)
+            : packet_id { packet_id_ } { }
     };
 
     struct PUBREL {
         constexpr static PacketType_impl packet_type = PacketType_impl::PUBREL;
 
-        uint16_t packetIdentifier;
+        uint16_t packet_id;
 
         PUBREL() = default;
-        PUBREL(const uint16_t packetIdentifier_)
-            : packetIdentifier { packetIdentifier_ } { }
+        PUBREL(const uint16_t packet_id_)
+            : packet_id { packet_id_ } { }
     };
 
 }

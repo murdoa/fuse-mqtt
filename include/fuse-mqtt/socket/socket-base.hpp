@@ -6,7 +6,7 @@
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/io_context.hpp>
 
-#include "concept_.hpp"
+#include "../concept_.hpp"
 
 namespace fusemqtt {
 
@@ -43,8 +43,8 @@ concept_ SocketWrapper = requires(T x) {
 };
 
 template<typename T>
-concept_ SocketConnectCallback = requires (T x) {
-    { x(boost::system::error_code{}, SocketConnectStage{}) };
+concept_ SocketConnectCallback = requires (T x, SocketConnectStage stage) {
+    { x(boost::system::error_code{}, stage) };
 };
 
 class SocketWrapperBase {

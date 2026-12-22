@@ -40,7 +40,7 @@ namespace fusemqtt {
 
         template<Enum T>
         bool read(T& val, std::span<unsigned char>& buffer) {
-            std::underlying_type_t<T> tmp;
+            std::underlying_type_t<T> tmp{};
             bool success = read(tmp, buffer);
             val = static_cast<T>(tmp);
             return success;

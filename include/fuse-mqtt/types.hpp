@@ -208,6 +208,11 @@ public:
         : payload { std::move(o.payload) }
         , span { o.span }
         , type { o.type } { }
+
+
+    std::size_t size() const {
+        return span.size();
+    }
 };
 
 }

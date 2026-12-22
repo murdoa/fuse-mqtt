@@ -2,10 +2,11 @@
 
 #include <fmt/format.h>
 #include <fuse-mqtt/serialize/read.hpp>
-#include <fuse-mqtt/packets/connack.hpp>
+#include <fuse-mqtt/packets/simple.hpp>
 #include <fuse-mqtt/packets/fusion-packets.hpp>
 
 using namespace fusemqtt;
+using namespace fusemqtt::packets;
 
 TEST_CASE("CONNACK deserialization", "CONNACK") {
 

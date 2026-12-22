@@ -6,6 +6,7 @@
 #include <fuse-mqtt/packets/fusion-packets.hpp>
 
 using namespace fusemqtt;
+using namespace fusemqtt::packets;
 
 TEST_CASE("FixedHeader Serialization", "Fixed Header") {
 
