@@ -8,9 +8,9 @@
 #include <boost/asio.hpp>
 #include <boost/asio/ip/tcp.hpp>
 
+#include <fuse-mqtt/client/msg_queue.hpp>
 #include <fuse-mqtt/packets/fusion-packets.hpp>
 #include <fuse-mqtt/serialize/packet.hpp>
-#include <fuse-mqtt/client/msg_queue.hpp>
 
 #include "socket-base.hpp"
 
@@ -19,8 +19,8 @@
 namespace fusemqtt {
 
 namespace Callbacks {
-    using Connect = NamedType<std::function<void(bool, std::string)>, struct CallbackConnect_>;
-    using Disconnect = NamedType<std::function<void(void)>, struct CallbackDisconnect_>;
+    using Connect = NamedType<std::function<void(void*, bool, std::string)>, struct CallbackConnect_>;
+    using Disconnect = NamedType<std::function<void(void*)>, struct CallbackDisconnect_>;
 }
 
 // TODO: io_context priority?
@@ -48,8 +48,8 @@ public:
     std::atomic<bool> connection_state { false };
     std::atomic<uint16_t> packet_identifier { 1 };
 
-    std::function<void(bool, std::string)> callback_connect;
-    std::function<void(void)> callback_disconnect;
+    std::function<void(void*, bool, std::string)> callback_connect;
+    std::function<void(void*)> callback_disconnect;
 
     std::atomic<unsigned int> writes_in_progress { 0 };
     unsigned int max_writes_in_progress = 1000;
@@ -89,14 +89,15 @@ public:
 
     void call_callback_connect(const bool success, const std::string msg) {
         if (callback_connect)
-            callback_connect(success, msg);
+            callback_connect(reinterpret_cast<void*>(this), success, msg);
     }
     void call_callback_disconnect() {
         if (callback_disconnect)
-            callback_disconnect();
+            callback_disconnect(reinterpret_cast<void*>(this));
     }
 
     void start_connect() {
+        socket.create();
         socket.connect(host, port, [me = this->shared_from_this()](const boost::system::error_code err, const SocketConnectStage stage) {
             if (!err) {
                 me->handle_connect();
@@ -107,12 +108,16 @@ public:
     }
 
     void handle_disconnect() {
+        connection_state.store(false);
+
         timer_QoS.cancel();
         timer_keepAlive_recv.cancel();
         timer_keepAlive_send.cancel();
 
+        msg_queue_qos1.clear();
+        msg_queue_qos2.clear();
+
         socket.close();
-        connection_state.store(false);
         call_callback_disconnect();
     }
 
@@ -207,9 +212,9 @@ public:
             call_callback_connect(false, fmt::format("Error connecting: {}", packet.return_code._to_string()));
             // TODO: AUTO RECONNECT FEATURE
 
-            // socket.close();
-            // connection_state.store(false);
-            // start_connect();
+            socket.close();
+            connection_state.store(false);
+            start_connect();
 
             return false;
         }
@@ -231,8 +236,8 @@ public:
     }
 
     bool handle_packet(const PUBCOMP& packet) {
-        //spdlog::info("PUBCOMP: {}", packet.packetIdentifier);
-        // spdlog::info("Packet ID: {}", packet.packetIdentifier);
+        // spdlog::info("PUBCOMP: {}", packet.packetIdentifier);
+        //  spdlog::info("Packet ID: {}", packet.packetIdentifier);
         msg_queue_qos2.erase_by_packet_id(packet.packetIdentifier);
         return true;
     }
@@ -312,7 +317,11 @@ public:
     }
 
     template <typename Callable>
-    void send_message(const std::string_view& topic, const std::string_view message, const QoS_t qos, Callable callback) {
+    bool send_message(const std::string_view& topic, const std::string_view message, const QoS_t qos, Callable callback) {
+
+        if (!connection_state.load())
+            return false;
+
         if (qos == +QoS_t::QoS0) {
             write_packet(fusemqtt::PUBLISH_QOS_0 { topic, Payload::CreateOwning(message) }, [=](const bool success, const boost::system::error_code&) { callback(success); });
         } else if (qos == +QoS_t::QoS1) {
@@ -328,14 +337,19 @@ public:
                 callback(success);
             });
         }
+        return true;
     }
 
-    void send_message(const std::string_view& topic, const std::string_view message, const QoS_t qos) {
-        send_message(topic, message, qos, [](bool) {});
+    bool send_message(const std::string_view& topic, const std::string_view message, const QoS_t qos) {
+        return send_message(topic, message, qos, [](bool) {});
     }
     template <typename Callable>
 
-    void send_message_non_owning(const std::string_view& topic, const std::string_view message, const QoS_t qos, Callable callback) {
+    bool send_message_non_owning(const std::string_view& topic, const std::string_view message, const QoS_t qos, Callable callback) {
+
+        if (!connection_state.load())
+            return false;
+
         if (qos == +QoS_t::QoS0) {
             write_packet(fusemqtt::PUBLISH_QOS_0 { topic, Payload::CreateNonOwning(message) }, [=](const bool success, const boost::system::error_code&) { callback(success); });
         } else if (qos == +QoS_t::QoS1) {
@@ -353,10 +367,11 @@ public:
                 callback(success);
             });
         }
+        return true;
     }
 
-    void send_message_non_owning(const std::string_view& topic, const std::string_view message, const QoS_t qos) {
-        send_message_non_owning(topic, message, qos, [](bool) {});
+    bool send_message_non_owning(const std::string_view& topic, const std::string_view message, const QoS_t qos) {
+        return send_message_non_owning(topic, message, qos, [](bool) {});
     }
 
     void start_keep_alive_timer() {
@@ -386,7 +401,7 @@ public:
     void start_qos_timer() {
         timer_QoS.cancel();
         timer_QoS.expires_from_now(boost::posix_time::milliseconds(100));
-                
+
         timer_QoS.async_wait([me = this->shared_from_this()](const boost::system::error_code& err) {
             if (!err) {
 
@@ -401,12 +416,12 @@ public:
                 }
                 if (auto entry = me->msg_queue_qos2.get_resend(); entry) {
                     entry->packet.DUP = true;
-                    me->write_packet(entry->packet, [=](const bool success, const boost::system::error_code&) { });
+                    me->write_packet(entry->packet, [=](const bool success, const boost::system::error_code&) {});
                     entry->sent_time = std::chrono::steady_clock::now();
                     entry->sent_cnt += 1;
                 }
                 if (auto entry = me->msg_queue_qos2.get_resend_pubrel(); entry) {
-                    me->write_packet( PUBREL{entry->packet.packetIdentifier}, [=](const bool success, const boost::system::error_code&) { });
+                    me->write_packet(PUBREL { entry->packet.packetIdentifier }, [=](const bool success, const boost::system::error_code&) {});
                     entry->pubrel_time = std::chrono::steady_clock::now();
                     entry->pubrel_cnt += 1;
                 }
@@ -417,7 +432,7 @@ public:
                 if (const auto qos2_size = me->msg_queue_qos2.size(); qos2_size > 6) {
                     spdlog::error("MSG QoS2 QUEUE SIZE: {}", qos2_size);
                 }
-                //spdlog::info("QUEUE SIZE: {}", me->msg_queue_qos2.size());
+                // spdlog::info("QUEUE SIZE: {}", me->msg_queue_qos2.size());
 
                 // me->msg_queue_qos1.iterate([](const auto& entry){
                 // if (!entry.sent)
@@ -434,7 +449,7 @@ public:
     }
 };
 
-template<typename Socket>
+template <typename Socket>
 [[nodiscard]] static std::shared_ptr<MQTTClient<Socket>> CreateClient(boost::asio::io_context& io_context_, Socket&& socket, const std::string host_, const std::string port_, const std::string client_id_, const bool clean_session_, const uint16_t keepAlive_, const std::optional<CONNECT::Will> will_,
     const std::optional<std::string> username_, const std::optional<std::string> password_) {
     return std::make_shared<MQTTClient<Socket>>(io_context_, std::move(socket), host_, port_, client_id_, clean_session_, keepAlive_, will_, username_, password_);

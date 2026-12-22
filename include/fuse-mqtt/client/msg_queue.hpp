@@ -146,6 +146,12 @@ public:
         });
     }
 
+    void clear() {
+        list.remove_if([](const auto& entry){
+            return true;
+        });
+    }
+
     MsgEntry* get_resend_pubrel() {
         if constexpr (list_qos != +QoS_t::QoS2) {
             return nullptr;
