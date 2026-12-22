@@ -9,7 +9,7 @@ TEST_CASE("CONNACK_Creation", "CONNACK Packet") {
     SECTION("Creation Simple") {
 
         const bool session_present = true;
-        const auto return_code = CONNACK::ReturnCode::Accepted;
+        const auto return_code = +CONNACK_ReturnCode::Accepted;
 
         const auto connack = CONNACK{session_present, return_code};
         REQUIRE(connack.session_present == session_present);

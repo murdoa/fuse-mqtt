@@ -69,10 +69,18 @@ ADD_LIB(LIB_ID           spdlog::spdlog
         SUBDIR_NAME     "spdlog"
         GIT_REPOSITORY  https://github.com/gabime/spdlog.git
         GIT_TAG         b3560d15671d36bc7c176439f1367c0938bc810f)
-
+                
 # Find Boost
 find_package(Boost 1.7.2 REQUIRED)
 target_link_libraries(fuse_mqtt_libs INTERFACE Boost::headers)
+
+
+
+set(OPENSSL_ROOT_DIR "/opt/homebrew/opt/openssl/")
+find_package(OpenSSL REQUIRED)
+target_link_libraries(fuse_mqtt_libs INTERFACE OpenSSL::Crypto)
+target_link_libraries(fuse_mqtt_libs INTERFACE OpenSSL::SSL)
+
 
 # Get tcb/span if std::span not implemented 
 include(CheckIncludeFiles)

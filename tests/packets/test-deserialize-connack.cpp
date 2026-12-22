@@ -18,7 +18,7 @@ TEST_CASE("CONNACK deserialization", "CONNACK") {
 
         REQUIRE(success);
         REQUIRE(connack.session_present == true);
-        REQUIRE(connack.return_code == CONNACK::ReturnCode::ServerUnavailable);
+        REQUIRE(connack.return_code == +CONNACK_ReturnCode::ServerUnavailable);
 	};
 
 }

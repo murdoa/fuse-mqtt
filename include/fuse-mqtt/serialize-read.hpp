@@ -44,6 +44,14 @@ namespace fusemqtt {
             return success;
         }
 
+        template<BetterEnum T>
+        bool read(T& val, std::span<unsigned char>& buffer) {
+            typename T::_enumerated better_enum;
+            const bool success = read(better_enum, buffer);
+            val = better_enum;
+            return success;
+        }
+
         bool read(std::string& val, std::span<unsigned char>& buffer);
 
         template<FusionSequence T>

@@ -17,4 +17,11 @@ concept Enum = std::is_enum_v<T>;
 template<typename T>
 concept FusionSequence = boost::fusion::traits::is_sequence<T>::value;
 
+template<typename T>
+concept BetterEnum = requires (T x) {
+    typename T::_enumerated;
+    x._to_string;
+    x._values;
+};
+
 #endif
