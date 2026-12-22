@@ -41,18 +41,18 @@ int main(void) {
         client->register_callback(fusemqtt::Callbacks::Connect { [](void* client_ptr, const bool success, const std::string msg) {
             if (!success) {
                 spdlog::error("MQTT Error connecting to broker: {}", msg);
-                fusemqtt::MQTTClient<fusemqtt::TCPSocket>& client = *reinterpret_cast<fusemqtt::MQTTClient<fusemqtt::TCPSocket>*>(client_ptr);
+                fusemqtt::MQTTClient<fusemqtt::TCPSocket>& mqtt_client = *reinterpret_cast<fusemqtt::MQTTClient<fusemqtt::TCPSocket>*>(client_ptr);
                 std::this_thread::sleep_for(std::chrono::seconds(1));
-                client.start_connect();
+                mqtt_client.start_connect();
             } else {
                 spdlog::info("MQTT successfully connected to broker");
             }
         } });
         client->register_callback(fusemqtt::Callbacks::Disconnect { [](void* client_ptr) {
-            fusemqtt::MQTTClient<fusemqtt::TCPSocket>& client = *reinterpret_cast<fusemqtt::MQTTClient<fusemqtt::TCPSocket>*>(client_ptr);
+            fusemqtt::MQTTClient<fusemqtt::TCPSocket>& mqtt_client = *reinterpret_cast<fusemqtt::MQTTClient<fusemqtt::TCPSocket>*>(client_ptr);
             spdlog::info("MQTT disconnected from broker");
             std::this_thread::sleep_for(std::chrono::seconds(1));
-            client.start_connect();
+            mqtt_client.start_connect();
         }});
 
         client->start_connect();
