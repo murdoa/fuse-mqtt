@@ -85,3 +85,26 @@ which `nix build` runs against mosquitto.
       the same 4,096-message window: QoS 1 about 2.6 to 2.9 times faster,
       QoS 0 1.07 to 1.3 times faster, 0 allocations per message against 13
       to 17, and no heap growth.
+
+## After 1.0
+
+Agreed 2026-12-21, in this order:
+
+1. [x] Remove legacy code no longer used by the client (the old serializer
+       and containers). A differential test showed the new codec produces
+       identical bytes before the old one was removed.
+2. [x] Make it consumable: header-only `fuse_mqtt::fuse_mqtt` CMake target,
+       `find_package(fuse_mqtt)`, version 1.0.0, README, and
+       `examples/consumer` built both ways by `nix flake check`.
+3. [x] TLS integration tests: round trip, wrong host name, untrusted CA,
+       broker SIGKILL. The allocation counter now hooks `malloc`, so
+       allocations inside C libraries are seen. Over TLS, C++ code makes no
+       allocations; OpenSSL makes about 2.4 short-lived ones per message,
+       with no heap growth.
+4. [ ] Fuzz the receive parser and codec (libFuzzer under sanitizers).
+5. [ ] Soak test: hours of random broker restarts and link faults; memory,
+       file descriptors and packet ids stay flat, nothing lost.
+6. [ ] aarch64: cross-compile with Nix and run the tests under emulation.
+7. [ ] Optional disk spool for overflow and persistence across restarts.
+       Off by default; when off, none of the guarantees above change.
+

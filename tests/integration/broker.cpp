@@ -1,4 +1,5 @@
 #include "broker.hpp"
+#include "tls_certs.hpp"
 
 #include <arpa/inet.h>
 #include <chrono>
@@ -80,6 +81,8 @@ Broker::Broker(Options opts)
         throw std::runtime_error("mkdtemp failed");
     dir_ = buf.data();
     port_ = free_port();
+    if (opts_.tls)
+        TlsCerts::generate(dir_);
     start();
 }
 
@@ -100,6 +103,11 @@ void Broker::start() {
           << "max_queued_messages 100000\n"
           << "max_inflight_messages 0\n"
           << "log_dest none\n";
+        if (opts_.tls) {
+            f << "certfile " << (dir_ / "server.pem").string() << "\n"
+              << "keyfile " << (dir_ / "server.key").string() << "\n"
+              << "cafile " << (dir_ / "ca.pem").string() << "\n";
+        }
         if (opts_.persistence) {
             f << "persistence true\n"
               << "persistence_location " << dir_.string() << "/\n"

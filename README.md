@@ -49,8 +49,23 @@ io.run();
 prints what comes back. `src_app/` is a longer example with command-line
 options.
 
-For TLS, use `fusemqtt::TlsClient` and pass a `boost::asio::ssl::context&`
-after the callbacks. By default the broker's certificate must match `host`.
+## TLS
+
+```cpp
+boost::asio::ssl::context ctx { boost::asio::ssl::context::tls_client };
+ctx.set_verify_mode(boost::asio::ssl::verify_peer);
+ctx.set_default_verify_paths();          // or ctx.load_verify_file("ca.pem")
+auto client = fusemqtt::TlsClient::create(io, options, callbacks, ctx);
+```
+
+The broker's certificate must be trusted by `ctx` and must match
+`options.host`; tests check that a wrong host name or an unknown CA is
+refused. The context must outlive the client.
+
+Over TLS, fuse-mqtt and Asio still allocate nothing after connecting, but
+OpenSSL 3 does: it allocates and frees a few small blocks for every TLS record,
+about 2.4 per message sent or received in the tests. They are freed at once,
+and heap use does not grow (the tests check this).
 
 ## Threading
 
@@ -71,6 +86,7 @@ The client allocates, once:
 | Receive buffer | `receive_buffer_size` (larger incoming messages are skipped) |
 | Subscription table | `max_subscriptions × max_filter_length` |
 | Asio handler memory | 4 × 1 KiB |
+| TLS write staging buffer (TLS only) | 16 KiB |
 
 `stats()` reports how many messages are queued (`queued`) out of
 `capacity`. Choose `outbound_slots` for

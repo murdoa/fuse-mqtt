@@ -10,6 +10,7 @@ class Broker {
 public:
     struct Options {
         bool persistence = false; // keep sessions across a graceful restart
+        bool tls = false;         // TLS listener with a generated certificate for "localhost"
     };
 
     Broker();
@@ -29,6 +30,9 @@ public:
     std::string port_str() const { return std::to_string(port_); }
 
     static bool available(); // mosquitto binary found
+
+    // With Options::tls: the CA certificate that signed the broker's certificate.
+    std::filesystem::path ca_file() const { return dir_ / "ca.pem"; }
 
 private:
     void wait_ready();

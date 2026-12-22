@@ -12,7 +12,17 @@
 // Connecting resolves the host and may allocate; that only happens while
 // (re)connecting. Reads and writes forward the caller's handler unchanged, so
 // its associated allocator is honoured.
+//
+// TLS: OpenSSL itself allocates and frees a few small blocks for every TLS
+// record it encrypts or decrypts (OpenSSL 3 record layer). They are
+// short-lived and memory does not grow, but they are heap allocations.
+// TlsTransport keeps them to a minimum: OpenSSL keeps its record buffers for
+// the life of the connection, and a write batch is copied into one fixed
+// staging buffer so it goes out as one record rather than one per message.
 
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <string>
@@ -95,12 +105,16 @@ public:
     using executor_type = boost::asio::any_io_executor;
     using stream_type = boost::asio::ssl::stream<boost::asio::ip::tcp::socket>;
 
+    // Largest TLS record payload: a write batch up to this size becomes one record.
+    static constexpr std::size_t staging_size = 16 * 1024;
+
     TlsTransport(boost::asio::io_context& io, boost::asio::ssl::context& ctx, bool verify_host_name = true)
         : io_ { io }
         , ctx_ { ctx }
         , resolver_ { io }
-        , verify_host_name_ { verify_host_name } {
-        stream_.emplace(io_, ctx_);
+        , verify_host_name_ { verify_host_name }
+        , staging_ { std::make_unique<std::uint8_t[]>(staging_size) } {
+        new_stream();
     }
 
     executor_type get_executor() { return io_.get_executor(); }
@@ -109,7 +123,7 @@ public:
     void async_connect(std::string_view host, std::string_view port, Handler&& handler) {
         close();
         // A TLS stream cannot be reused after a connection, so start afresh.
-        stream_.emplace(io_, ctx_);
+        new_stream();
         host_ = host;
         if (verify_host_name_) {
 #pragma GCC diagnostic push
@@ -143,18 +157,36 @@ public:
         return stream_->async_read_some(buffers, std::forward<ReadHandler>(handler));
     }
 
+    // Asio's TLS stream encrypts only the first buffer of a sequence per call,
+    // so gather the sequence into the staging buffer first. Bytes reported
+    // written are a prefix of `buffers`, as for any write_some.
     template <typename ConstBufferSequence, typename WriteHandler>
     auto async_write_some(const ConstBufferSequence& buffers, WriteHandler&& handler) {
-        return stream_->async_write_some(buffers, std::forward<WriteHandler>(handler));
+        std::size_t n = 0;
+        for (auto it = boost::asio::buffer_sequence_begin(buffers); it != boost::asio::buffer_sequence_end(buffers) && n < staging_size; ++it) {
+            const boost::asio::const_buffer b { *it };
+            const std::size_t take = std::min(b.size(), staging_size - n);
+            std::memcpy(staging_.get() + n, b.data(), take);
+            n += take;
+        }
+        return stream_->async_write_some(boost::asio::buffer(staging_.get(), n), std::forward<WriteHandler>(handler));
     }
 
 private:
+    void new_stream() {
+        stream_.emplace(io_, ctx_);
+        // Asio asks OpenSSL to free its record buffers whenever idle, which
+        // means a free and a fresh allocation for nearly every record.
+        SSL_clear_mode(stream_->native_handle(), SSL_MODE_RELEASE_BUFFERS);
+    }
+
     boost::asio::io_context& io_;
     boost::asio::ssl::context& ctx_;
     boost::asio::ip::tcp::resolver resolver_;
     std::optional<stream_type> stream_;
     std::string host_;
     bool verify_host_name_;
+    std::unique_ptr<std::uint8_t[]> staging_;
 };
 
 } // namespace fusemqtt

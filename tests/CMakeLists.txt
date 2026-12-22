@@ -19,6 +19,10 @@ file(GLOB INTEGRATION_SOURCES CONFIGURE_DEPENDS "integration/*.cpp")
 add_executable(fuse_mqtt_integration_tests ${INTEGRATION_SOURCES})
 target_include_directories(fuse_mqtt_integration_tests PRIVATE "${PROJECT_SOURCE_DIR}/include/")
 target_link_libraries(fuse_mqtt_integration_tests PRIVATE fuse_mqtt_warnings fuse_mqtt_options Catch2::Catch2WithMain fuse_mqtt::fuse_mqtt)
+# Sanitizers own malloc, so the counter falls back to operator new under them.
+if(ENABLE_SANITIZER_ADDRESS OR ENABLE_SANITIZER_LEAK OR ENABLE_SANITIZER_MEMORY OR ENABLE_SANITIZER_THREAD)
+  target_compile_definitions(fuse_mqtt_integration_tests PRIVATE FUSE_MQTT_ALLOC_COUNTER_NEW_ONLY)
+endif()
 
 find_program(MOSQUITTO_EXECUTABLE mosquitto)
 if(MOSQUITTO_EXECUTABLE)

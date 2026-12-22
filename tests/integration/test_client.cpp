@@ -165,10 +165,10 @@ TEST_CASE("no heap allocations after connect", "[integration][alloc]") {
     const auto after = alloc_counter::snapshot();
     const auto stats = c->stats();
 
-    std::printf("[alloc] %llu publishes, %llu+%llu received, %llu heap allocations, %llu handler fallbacks\n",
+    std::printf("[alloc] %llu publishes, %llu+%llu received, %llu heap allocations (%s-level), %llu handler fallbacks\n",
         static_cast<unsigned long long>(ok), static_cast<unsigned long long>(received0.load()),
         static_cast<unsigned long long>(received1.load()),
-        static_cast<unsigned long long>(after.allocations - before.allocations),
+        static_cast<unsigned long long>(after.allocations - before.allocations), alloc_counter::level_name(),
         static_cast<unsigned long long>(stats.handler_heap_fallbacks));
 
     REQUIRE(subscribed);
