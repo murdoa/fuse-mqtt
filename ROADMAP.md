@@ -1,0 +1,58 @@
+# fuse-mqtt roadmap
+
+## Goal: fuse-mqtt 1.0
+
+An Asio-based MQTT 3.1.1 client for long-running devices, with a **hard,
+up-front memory bound** and **zero heap allocations after connect**, that
+publishes and subscribes correctly through broker restarts and bad links.
+
+## Definition of done
+
+Every item is enforced by a test, not by intent.
+
+1. **Zero allocations after connect.** A test replaces global `operator new`,
+   connects, then publishes 10k messages (QoS 0 and 1) and receives 10k
+   messages on subscribed topics; the allocation count must stay at 0.
+2. **Known memory ceiling.** All memory is sized at construction: outbound pool
+   (slots × slot size), one fixed receive buffer, a fixed subscription table
+   (max filters × max filter length). Nothing grows while the broker is down.
+3. **Chosen overflow policy.** When the outbound pool is full the caller's
+   policy applies: drop-oldest, reject-new, or block. Drops are counted and
+   reported.
+4. **QoS 1 publish correctness.** Unacked messages are resent with DUP set after
+   reconnect; session-present is honoured; packet ids wrap safely; no message
+   lost or double-acked.
+5. **Subscribe.**
+   - SUBSCRIBE / SUBACK / UNSUBSCRIBE / UNSUBACK at max QoS 0 or 1 (the broker
+     then never sends QoS 2 to us).
+   - Incoming messages are delivered as non-owning `string_view` / `span`
+     valid for the duration of the callback.
+   - `+` / `#` wildcard dispatch without allocation.
+   - Incoming QoS 1 messages are PUBACKed.
+   - Messages larger than the receive buffer are skipped (bytes drained, counter
+     incremented) without dropping the connection.
+   - Subscriptions are restored on reconnect when the session was not kept.
+6. **Integration tests in `nix build`.** Against a real mosquitto: connect,
+   publish, subscribe/receive, broker kill and restart mid-stream, and a shaped
+   bad link.
+7. **Measured.** Throughput and memory figures recorded alongside Boost.MQTT5
+   doing the same job.
+
+## Non-goals
+
+QoS 2, MQTT 5, WebSockets, bare-metal microcontrollers. If you need these,
+use Boost.MQTT5.
+
+## Milestones
+
+- [ ] **M1 Measure.** Allocation-counting test and mosquitto integration
+      harness. These report the current state; failures are expected.
+- [ ] **M2 Zero-copy publish.** Serialize PUBLISH straight into a pool slot
+      (one copy, no `std::string`, no owning payload).
+- [ ] **M3 QoS 1 correctness.** Resend with DUP on reconnect; session present.
+- [ ] **M4 Subscribe.** Packets, fixed subscription table, wildcard matching,
+      receive buffer, oversize skipping, resubscribe on reconnect.
+- [ ] **M5 Overflow policies** and drop and oversize reporting.
+- [ ] **M6 Cleanup.** Remove `messagepool` v1, CLI arguments for `src_app`,
+      stop forcing `-O3`, remove GCC 8 workarounds (`-fconcepts`, tcb_span).
+- [ ] **M7 Benchmark** against Boost.MQTT5 and record the results here.
