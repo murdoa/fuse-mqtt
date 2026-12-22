@@ -210,21 +210,40 @@ public:
     template <typename Callable>
     void send_message(const std::string_view& topic, const std::string_view message, const QoS_t qos, Callable callback) {
         if (qos == +QoS_t::QoS0) {
-            const auto publish = fusemqtt::PUBLISH_QOS_0 { topic, message };
+            const auto publish = fusemqtt::PUBLISH_QOS_0 { topic, Payload::CreateOwning(message) };
             write_packet(publish, [=](const bool success, const boost::system::error_code&) { callback(success); });
         } else if (qos == +QoS_t::QoS1) {
             const uint16_t packet_id = increment_packet_id();
-            const auto publish = fusemqtt::PUBLISH_QOS_1 { topic, message, packet_id };
+            const auto publish = fusemqtt::PUBLISH_QOS_1 { topic, Payload::CreateOwning(message), packet_id };
             write_packet(publish, [=](const bool success, const boost::system::error_code&) { callback(success); });
         } else if (qos == +QoS_t::QoS2) {
             const uint16_t packet_id = increment_packet_id();
-            const auto publish = fusemqtt::PUBLISH_QOS_2 { topic, message, packet_id };
+            const auto publish = fusemqtt::PUBLISH_QOS_2 { topic, Payload::CreateOwning(message), packet_id };
             write_packet(publish, [=](const bool success, const boost::system::error_code&) { callback(success); });
         }
     }
 
     void send_message(const std::string_view& topic, const std::string_view message, const QoS_t qos) {
         send_message(topic, message, qos, [](bool) {});
+    }    template <typename Callable>
+    
+    void send_message_non_owning(const std::string_view& topic, const std::string_view message, const QoS_t qos, Callable callback) {
+        if (qos == +QoS_t::QoS0) {
+            const auto publish = fusemqtt::PUBLISH_QOS_0 { topic, Payload::CreateNonOwning(message) };
+            write_packet(publish, [=](const bool success, const boost::system::error_code&) { callback(success); });
+        } else if (qos == +QoS_t::QoS1) {
+            const uint16_t packet_id = increment_packet_id();
+            const auto publish = fusemqtt::PUBLISH_QOS_1 { topic, Payload::CreateNonOwning(message), packet_id };
+            write_packet(publish, [=](const bool success, const boost::system::error_code&) { callback(success); });
+        } else if (qos == +QoS_t::QoS2) {
+            const uint16_t packet_id = increment_packet_id();
+            const auto publish = fusemqtt::PUBLISH_QOS_2 { topic, Payload::CreateNonOwning(message), packet_id };
+            write_packet(publish, [=](const bool success, const boost::system::error_code&) { callback(success); });
+        }
+    }
+
+    void send_message_non_owning(const std::string_view& topic, const std::string_view message, const QoS_t qos) {
+        send_message_non_owning(topic, message, qos, [](bool) {});
     }
 
     void start_keep_alive_timer() {

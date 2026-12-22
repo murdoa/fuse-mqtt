@@ -56,7 +56,7 @@ int main(void) {
 
     const auto start = std::chrono::steady_clock::now();
 
-    client->send_message("/topic", msg, QoS_t::QoS0);
+    client->send_message_non_owning("/topic", msg, QoS_t::QoS0);
 
     const auto end = std::chrono::steady_clock::now();
     spdlog::info("Time passed: {} ns",  std::chrono::duration_cast<std::chrono::nanoseconds>(end-start).count() );
