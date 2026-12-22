@@ -6,16 +6,17 @@
 ![MQTT 3.1.1 and 5](https://img.shields.io/badge/MQTT-3.1.1%20%7C%205-informational.svg)
 ![Header-only](https://img.shields.io/badge/header--only-yes-informational.svg)
 
-**An MQTT client for devices that must run for years: fixed memory, no heap
-allocations once connected, and nothing lost that you did not choose to
-drop.**
+**An MQTT client with a fixed memory budget: no heap allocations once
+connected, and every dropped message counted.**
 
 fuse-mqtt is a header-only C++20 MQTT 3.1.1 and MQTT 5 client. It
 publishes and subscribes at QoS 0 and 1, over TCP or TLS, on Linux with
 Boost.Asio, over plain POSIX sockets, or on a microcontroller with no
-operating system. All of its memory is sized when the client is created and
-never grows, however long the broker is unreachable. Every one of these
-claims is backed by a test that runs against a real broker.
+operating system. All of its memory is sized when the client is created
+and does not grow while the broker is unreachable. The guarantees are
+checked by tests against a real broker; see [how they are
+tested](#how-the-guarantees-are-tested) for what is covered and what is
+not.
 
 ```cpp
 auto client = fusemqtt::TcpClient::create(io, options, callbacks);
@@ -53,9 +54,10 @@ client->publish("telemetry/sensor-17", "21.5", 1);   // thread-safe, never alloc
 
 ## Why fuse-mqtt
 
-Most MQTT clients allocate per message and queue without limit. That is fine
-on a server and a slow leak on a device: a gateway that loses its uplink for
-a day keeps queueing until something gives.
+A client that allocates per message and queues without limit is fine on a
+server, but on a small device its memory use depends on how long the network
+is down. Boost.MQTT5, for example, used about 32 MiB holding messages during
+a broker outage in [the benchmark](BENCHMARKS.md).
 
 fuse-mqtt takes the opposite approach:
 
@@ -65,7 +67,7 @@ fuse-mqtt takes the opposite approach:
 - **Overload is explicit.** When the queue is full, a policy you choose
   drops the oldest message, refuses the new one, or makes the publisher
   wait, and every drop is counted.
-- **Delivery is honest.** QoS 1 messages stay queued until the broker
+- **QoS 1 is kept until acknowledged.** QoS 1 messages stay queued until the broker
   acknowledges them, are re-sent after a reconnect, and survive a process
   crash if you enable the disk spool.
 - **The protocol is portable.** The MQTT engine has no heap, exceptions,
@@ -554,10 +556,14 @@ mosquitto and run twice, once per protocol version.
 | Spool durability | The client restarted, and the process killed, with messages in flight |
 | TLS verification | A wrong host name and an untrusted CA are refused |
 | MQTT 5 behaviour | Limits, reason codes, aliases, expiry and properties against mosquitto, plus a scripted broker for misbehaviour |
-| Long-running stability | A soak test injecting random faults (drops, black holes, slow links, broker restarts and kills); heap and file descriptors stay flat |
+| Stability under faults | A soak test injecting random faults (drops, black holes, slow links, broker restarts and kills) checks that heap and file descriptors stay flat. It runs for as long as you set; it has so far been run for minutes, not days |
 | Parser robustness | Four libFuzzer targets (codec, client, spool, session) under AddressSanitizer and UBSan |
 | The core is MCU-safe | A check rejects any non-core include, and any heap, exception, RTTI, thread or atomic symbol in a `-fno-exceptions -fno-rtti` build |
 | Portability | Tests run on x86-64, and on aarch64 and 32-bit ARM under qemu; the Cortex-M4 firmware links with no heap or exception code |
+
+Not yet covered: the Cortex-M4 firmware is built and measured but has not
+run on real hardware or against a broker, the soak test has not been run
+for days, and the library has no production deployments yet.
 
 ## Performance
 
