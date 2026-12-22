@@ -53,7 +53,7 @@ int main(void) {
             spdlog::info("MQTT disconnected from broker");
             std::this_thread::sleep_for(std::chrono::seconds(1));
             client.start_connect();
-        } });
+        }});
 
         client->start_connect();
 
