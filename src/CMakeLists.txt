@@ -6,6 +6,6 @@ add_library(fuse_mqtt STATIC ${SOURCES})
 add_library(murdoa::fuse_mqtt ALIAS fuse_mqtt)
 
 target_include_directories(fuse_mqtt PUBLIC "${PROJECT_SOURCE_DIR}/include")
-target_link_libraries(fuse_mqtt PUBLIC  phasorest_options
-                                        phasorest_warnings
-                                        phasorest_libs)
+target_link_libraries(fuse_mqtt PUBLIC  fuse_mqtt_options
+                                        fuse_mqtt_warnings
+                                        fuse_mqtt_libs)

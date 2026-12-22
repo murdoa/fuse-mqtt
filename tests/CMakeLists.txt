@@ -6,7 +6,7 @@ add_executable(fuse_mqtt_tests ${TEST_SOURCES})
 
 target_include_directories(fuse_mqtt_tests PUBLIC "${PROJECT_SOURCE_DIR}/src/")
 target_include_directories(fuse_mqtt_tests PUBLIC "${PROJECT_SOURCE_DIR}/include/")
-target_link_libraries(fuse_mqtt_tests PUBLIC phasorest_warnings phasorest_options)
+target_link_libraries(fuse_mqtt_tests PUBLIC fuse_mqtt_warnings fuse_mqtt_options)
 
 ADD_LIB(LIB_ID          Catch2::Catch2
         SUBDIR_NAME     "Catch2"

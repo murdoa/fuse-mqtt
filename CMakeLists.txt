@@ -10,6 +10,10 @@ set(CMAKE_CXX_STANDARD 20)
 # Link this 'library' to set the c++ standard / compile-time options requested
 add_library(fuse_mqtt_options INTERFACE)
 
+target_compile_options(fuse_mqtt_options INTERFACE -O3)
+target_compile_options(fuse_mqtt_options INTERFACE -Wno-unused-variable)
+target_compile_options(fuse_mqtt_options INTERFACE -Wno-unused-parameter)
+
 if(CMAKE_CXX_COMPILER_ID MATCHES ".*Clang")
   option(ENABLE_BUILD_WITH_TIME_TRACE "Enable -ftime-trace to generate time tracing .json files on clang" OFF)
   if(ENABLE_BUILD_WITH_TIME_TRACE)
@@ -43,6 +47,7 @@ enable_doxygen()
 include(cmake/StaticAnalyzers.cmake)
 
 option(FUSE_MQTT_ENABLE_TESTING "Enable Test Builds" OFF)
+option(FUSE_MQTT_BUILD_APP "Enable app build" OFF)
 
 # Include FetchContent for depedencies
 include(FetchContent)
@@ -86,8 +91,13 @@ target_link_libraries_system(fuse_mqtt_libs spdlog::spdlog)
 
 add_subdirectory(src)
 
-if(fuse_mqtt_ENABLE_TESTING)
+if(FUSE_MQTT_ENABLE_TESTING)
   enable_testing()
   message("Building Tests.")
   add_subdirectory(tests)
+endif()
+
+if(FUSE_MQTT_BUILD_APP)
+  message("Building APP.")
+  add_subdirectory(src_app)
 endif()
