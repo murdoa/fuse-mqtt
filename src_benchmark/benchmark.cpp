@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -38,25 +39,6 @@ namespace {
 
 std::int64_t g_fuse_footprint = 0;
 
-struct Result {
-    double seconds = 0;
-    std::uint64_t messages = 0;
-    std::uint64_t allocations = 0;
-    std::int64_t peak_heap_growth = 0;
-    bool complete = false;
-};
-
-void print(const char* lib, const char* scenario, const Result& r) {
-    char rate[32] = "-";
-    if (std::string_view(scenario) != "outage")
-        std::snprintf(rate, sizeof rate, "%.0f", static_cast<double>(r.messages) / r.seconds);
-    std::printf("| %-23s | %-6s | %9llu | %12s | %10.2f | %14.1f | %s\n", lib, scenario,
-        static_cast<unsigned long long>(r.messages), rate,
-        static_cast<double>(r.allocations) / static_cast<double>(r.messages ? r.messages : 1),
-        static_cast<double>(r.peak_heap_growth) / 1024.0, r.complete ? "" : "INCOMPLETE");
-    std::fflush(stdout);
-}
-
 template <typename Pred>
 bool wait_for(Pred pred, std::chrono::milliseconds timeout) {
     const auto deadline = clock_type::now() + timeout;
@@ -67,6 +49,81 @@ bool wait_for(Pred pred, std::chrono::milliseconds timeout) {
     }
     return true;
 }
+
+struct Result {
+    double seconds = 0;
+    std::uint64_t messages = 0;
+    std::uint64_t allocations = 0;
+    std::int64_t peak_heap_growth = 0;
+    bool complete = false;
+    std::uint64_t failed = 0;    // refused, dropped or completed with an error on the client side
+    std::int64_t delivered = -1; // messages a separate subscriber received (-1: not checked)
+};
+
+// A separate fuse-mqtt client subscribed to the run's topic, on its own
+// thread, counting what the broker actually delivers.
+class Subscriber {
+public:
+    Subscriber(Broker& broker, const std::string& topic) {
+        fusemqtt::ClientOptions o;
+        o.host = "127.0.0.1";
+        o.port = broker.port_str();
+        o.client_id = "verify-" + topic;
+        o.receive_buffer_size = 64 * 1024;
+        fusemqtt::ClientCallbacks cb;
+        cb.on_suback = [this](std::uint64_t, std::string_view, bool g) { subscribed_ = g; };
+        cb.on_message = [this](const fusemqtt::Message&) { count_.fetch_add(1, std::memory_order_relaxed); };
+        client_ = fusemqtt::TcpClient::create(io_, o, cb);
+        client_->subscribe(topic, 1);
+        client_->start();
+        thread_ = std::thread([this] { io_.run(); });
+        wait_for([this] { return subscribed_.load(); }, 5s);
+    }
+    ~Subscriber() {
+        client_->stop();
+        std::this_thread::sleep_for(20ms);
+        guard_.reset();
+        io_.stop();
+        thread_.join();
+    }
+    // Wait until `n` messages arrived or nothing new arrives for 2 s.
+    std::int64_t wait_for_count(std::uint64_t n) {
+        std::uint64_t last = 0;
+        auto last_change = clock_type::now();
+        while (count_.load() < n && clock_type::now() - last_change < 2s) {
+            std::this_thread::sleep_for(5ms);
+            if (count_.load() != last) {
+                last = count_.load();
+                last_change = clock_type::now();
+            }
+        }
+        return static_cast<std::int64_t>(count_.load());
+    }
+
+private:
+    boost::asio::io_context io_;
+    boost::asio::executor_work_guard<boost::asio::io_context::executor_type> guard_ { io_.get_executor() };
+    std::shared_ptr<fusemqtt::TcpClient> client_;
+    std::thread thread_;
+    std::atomic<bool> subscribed_ { false };
+    std::atomic<std::uint64_t> count_ { 0 };
+};
+
+void print(const char* lib, const char* scenario, const Result& r) {
+    char delivered[32] = "-";
+    if (r.delivered >= 0)
+        std::snprintf(delivered, sizeof delivered, "%lld", static_cast<long long>(r.delivered));
+    char rate[32] = "-";
+    if (std::string_view(scenario) != "outage")
+        std::snprintf(rate, sizeof rate, "%.0f", static_cast<double>(r.messages) / r.seconds);
+    std::printf("| %-23s | %-6s | %9llu | %12s | %10.2f | %14.1f | %6llu | %9s | %s\n", lib, scenario,
+        static_cast<unsigned long long>(r.messages), rate,
+        static_cast<double>(r.allocations) / static_cast<double>(r.messages ? r.messages : 1),
+        static_cast<double>(r.peak_heap_growth) / 1024.0, static_cast<unsigned long long>(r.failed), delivered,
+        r.complete ? "" : "INCOMPLETE");
+    std::fflush(stdout);
+}
+
 
 struct Measure {
     alloc_counter::Snapshot before;
@@ -114,11 +171,22 @@ Result run_fuse(Broker& broker, const char* scenario, std::uint64_t n, const std
     }
 
     const std::uint8_t qos = std::string_view(scenario) == "qos0" ? 0 : 1;
+    const std::string topic = std::string("bench/fuse/") + scenario;
+    std::unique_ptr<Subscriber> sub;
+    if (!outage)
+        sub = std::make_unique<Subscriber>(broker, topic);
+    std::uint64_t not_queued = 0;
     Measure m;
     for (std::uint64_t k = 0; k < n; ++k)
-        c->publish("bench/topic/with/some/levels", payload, qos);
+        not_queued += c->publish(topic, payload, qos) != fusemqtt::PublishResult::Queued;
     const bool complete = outage ? true : c->wait_until_drained(120s);
     auto r = m.finish(n, complete);
+    const auto st = c->stats();
+    r.failed = not_queued + st.dropped_on_disconnect + st.rejected + st.connection_losses;
+    if (outage)
+        r.failed = not_queued; // drops are the expected outcome here
+    if (sub)
+        r.delivered = sub->wait_for_count(n);
 
     if (outage)
         broker.start();
@@ -156,24 +224,56 @@ Result run_mqtt5(Broker& broker, const char* scenario, std::uint64_t n, const st
     }
 
     std::atomic<std::uint64_t> done { 0 };
+    std::atomic<std::uint64_t> errors { 0 };
     const bool qos0 = std::string_view(scenario) == "qos0";
-    auto publish_one = [&] {
+    const std::string topic = std::string("bench/mqtt5-") + (from_io_thread ? "io/" : "posted/") + scenario;
+    std::unique_ptr<Subscriber> sub;
+    if (!outage)
+        sub = std::make_unique<Subscriber>(broker, topic);
+    std::uint64_t started = 0; // io-thread mode only
+    std::function<void()> publish_one;
+    auto refill = [&] {
+        if (from_io_thread && !outage && started < n) {
+            ++started;
+            publish_one();
+        }
+    };
+    publish_one = [&] {
         if (qos0)
-            client->async_publish<mqtt5::qos_e::at_most_once>("bench/topic/with/some/levels", payload, mqtt5::retain_e::no,
-                mqtt5::publish_props {}, [&](mqtt5::error_code) { done.fetch_add(1, std::memory_order_relaxed); });
+            client->async_publish<mqtt5::qos_e::at_most_once>(topic, payload, mqtt5::retain_e::no,
+                mqtt5::publish_props {}, [&](mqtt5::error_code ec) {
+                    if (ec)
+                        errors.fetch_add(1, std::memory_order_relaxed);
+                    done.fetch_add(1, std::memory_order_relaxed);
+                    refill();
+                });
         else
-            client->async_publish<mqtt5::qos_e::at_least_once>("bench/topic/with/some/levels", payload, mqtt5::retain_e::no,
-                mqtt5::publish_props {}, [&](mqtt5::error_code, mqtt5::reason_code, mqtt5::puback_props) { done.fetch_add(1, std::memory_order_relaxed); });
+            client->async_publish<mqtt5::qos_e::at_least_once>(topic, payload, mqtt5::retain_e::no,
+                mqtt5::publish_props {}, [&](mqtt5::error_code ec, mqtt5::reason_code rc, mqtt5::puback_props) {
+                    if (ec || rc)
+                        errors.fetch_add(1, std::memory_order_relaxed);
+                    done.fetch_add(1, std::memory_order_relaxed);
+                    refill();
+                });
     };
     Measure m;
     if (from_io_thread) {
+        // Same window, refilled from completion handlers on the io thread.
         boost::asio::post(io, [&] {
-            for (std::uint64_t k = 0; k < n; ++k)
+            const std::uint64_t first = outage ? n : std::min<std::uint64_t>(n, 4096);
+            for (std::uint64_t k = 0; k < first; ++k)
                 publish_one();
+            started = first;
         });
     } else {
-        for (std::uint64_t k = 0; k < n; ++k)
+        // Keep at most `window` publishes outstanding, matching fuse-mqtt's
+        // 4096 slots (and staying inside the 65,535 packet ids).
+        constexpr std::uint64_t window = 4096;
+        for (std::uint64_t k = 0; k < n; ++k) {
+            while (!outage && k - done.load(std::memory_order_relaxed) >= window)
+                std::this_thread::yield();
             boost::asio::post(io, publish_one);
+        }
     }
     bool complete = true;
     if (outage)
@@ -181,6 +281,9 @@ Result run_mqtt5(Broker& broker, const char* scenario, std::uint64_t n, const st
     else
         complete = wait_for([&] { return done.load() == n; }, 120s);
     auto r = m.finish(n, complete);
+    r.failed = errors.load();
+    if (sub)
+        r.delivered = sub->wait_for_count(n);
 
     if (outage)
         broker.start();
@@ -214,8 +317,8 @@ int main(int argc, char** argv) {
     Broker broker;
 
     std::printf("%llu messages, %zu-byte payload, topic of 28 bytes\n\n", static_cast<unsigned long long>(n), payload_size);
-    std::printf("| %-23s | %-6s | %9s | %12s | %10s | %14s |\n", "library", "test", "messages", "msgs/s", "allocs/msg", "peak heap KiB");
-    std::printf("|-------------------------|--------|-----------|--------------|------------|----------------|\n");
+    std::printf("| %-23s | %-6s | %9s | %12s | %10s | %14s | %6s | %9s |\n", "library", "test", "messages", "msgs/s", "allocs/msg", "peak heap KiB", "failed", "delivered");
+    std::printf("|-------------------------|--------|-----------|--------------|------------|----------------|--------|-----------|\n");
     for (const char* scenario : { "qos0", "qos1", "outage" }) {
         print("fuse-mqtt", scenario, run_fuse(broker, scenario, n, payload));
 #ifdef HAVE_BOOST_MQTT5

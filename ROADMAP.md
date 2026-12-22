@@ -81,7 +81,7 @@ which `nix build` runs against mosquitto.
 - [x] **M6 Cleanup.** Remove `messagepool` v1, CLI arguments for `src_app`,
       stop forcing `-O3`, remove GCC 8 workarounds (`-fconcepts`, tcb_span).
 - [x] **M7 Benchmark** against Boost.MQTT5 and record the results here.
-      See [BENCHMARKS.md](BENCHMARKS.md). With 100k messages of 64 bytes:
-      QoS 0 at 1.33M msgs/s against 0.39-0.44M, QoS 1 at 0.30M against
-      0.05M, with 0 allocations per message against 9.9-13, and no heap
-      growth during an outage against about 21 MiB.
+      See [BENCHMARKS.md](BENCHMARKS.md). With every message delivered and
+      the same 4,096-message window: QoS 1 about 2.6 to 2.9 times faster,
+      QoS 0 1.07 to 1.3 times faster, 0 allocations per message against 13
+      to 17, and no heap growth.
