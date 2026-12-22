@@ -1006,7 +1006,7 @@ struct SubscribeOptions {
 
     std::uint8_t byte() const {
         return static_cast<std::uint8_t>((qos & 0x3u) | (no_local ? 0x04u : 0u) | (retain_as_published ? 0x08u : 0u)
-            | (static_cast<std::uint8_t>(retain_handling) << 4));
+            | (static_cast<unsigned>(retain_handling) << 4u));
     }
 };
 

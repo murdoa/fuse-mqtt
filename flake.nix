@@ -11,7 +11,7 @@
       let
         pkgs = nixpkgs.legacyPackages.${system};
 
-        mkFuseMqtt = p: p.stdenv.mkDerivation {
+        mkFuseMqttWith = p: stdenv: stdenv.mkDerivation {
           pname = "fuse-mqtt";
           version = "3.0.0";
           src = p.lib.cleanSource ./.;
@@ -25,10 +25,10 @@
           cmakeFlags = [
             "-DFETCHCONTENT_FULLY_DISCONNECTED=ON"
             "-DFUSE_MQTT_BUILD_APP=ON"
-            "-DFUSE_MQTT_ENABLE_TESTING=${if p.stdenv.buildPlatform.canExecute p.stdenv.hostPlatform then "ON" else "OFF"}"
+            "-DFUSE_MQTT_ENABLE_TESTING=${if stdenv.buildPlatform.canExecute stdenv.hostPlatform then "ON" else "OFF"}"
           ];
 
-          doCheck = p.stdenv.buildPlatform.canExecute p.stdenv.hostPlatform;
+          doCheck = stdenv.buildPlatform.canExecute stdenv.hostPlatform;
 
           meta = {
             description = "Bounded-memory MQTT 3.1.1 and 5 client, header-only C++20";
@@ -37,7 +37,11 @@
           };
         };
 
+        mkFuseMqtt = p: mkFuseMqttWith p p.stdenv;
         fuse-mqtt = mkFuseMqtt pkgs;
+
+        # The same build and tests with Clang (and libstdc++).
+        fuse-mqtt-clang = mkFuseMqttWith pkgs pkgs.clangStdenv;
 
         # aarch64 cross build. On an x86_64 host the tests run under qemu
         # user-mode emulation (CTest prefixes them with the emulator); the
@@ -152,12 +156,14 @@
       in {
         packages.default = fuse-mqtt;
         packages.fuzz = fuzz;
+        packages.clang = fuse-mqtt-clang;
         packages.aarch64 = fuse-mqtt-aarch64;
         packages.cortex-m4 = cortex-m4;
         packages.core-armv7 = core-armv7;
 
         checks = {
           inherit fuse-mqtt consumer-find-package consumer-subdirectory fuzz;
+          clang = fuse-mqtt-clang;
         } // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
           aarch64 = fuse-mqtt-aarch64;
           inherit cortex-m4 core-armv7;

@@ -24,7 +24,8 @@ jobs:
       fail-fast: false
       matrix:
         check:
-          - fuse-mqtt              # unit + integration tests against mosquitto, MQTT 3.1.1 and 5
+          - fuse-mqtt              # unit + integration tests against mosquitto, MQTT 3.1.1 and 5 (GCC)
+          - clang                  # the same with Clang
           - consumer-find-package  # an outside project using the installed package
           - consumer-subdirectory  # an outside project using add_subdirectory
           - fuzz                   # four fuzzers under ASan and UBSan
