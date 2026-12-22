@@ -16,7 +16,7 @@ struct PUBLISH_QOS_0 {
     bool Retain;
 
     std::string topicName;
-    std::unique_ptr<unsigned char[]> payload;
+    Payload payload;
 };
 
 struct PUBLISH_QOS_1 {
@@ -29,7 +29,7 @@ struct PUBLISH_QOS_1 {
     std::string topicName;
     uint16_t packetIdentifier; 
 
-    std::unique_ptr<unsigned char[]> payload;
+    Payload payload;
 };
 
 struct PUBLISH_QOS_2 {
@@ -42,7 +42,7 @@ struct PUBLISH_QOS_2 {
     std::string topicName;
     uint16_t packetIdentifier;
 
-    std::unique_ptr<unsigned char[]> payload;
+    Payload payload;
 };
 
 

@@ -91,6 +91,19 @@ struct FixedHeader {
     }
 };
 
+struct Payload {
+    const std::unique_ptr<unsigned char[]> payload;
+    const std::span<unsigned char> span;
+
+    Payload() = default;
+
+    Payload(const std::size_t size_) : 
+        payload{std::make_unique<unsigned char[]>(size_)},
+        span{payload.get(), size_} {
+
+        }
+};
+
 };
 
 #endif

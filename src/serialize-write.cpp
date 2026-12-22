@@ -37,5 +37,20 @@ namespace serialize {
         const std::size_t bytes_written = val.length() + sizeof(uint16_t);
         return bytes_written;
     }
+
+    std::size_t write(const std::span<unsigned char>& val, std::span<unsigned char>& buffer) { 
+        // Length
+        const uint16_t len = static_cast<uint16_t>(val.size());
+        serialize::write(len, buffer);
+
+        std::copy(std::begin(val), std::end(val), std::begin(buffer));
+        buffer = buffer.subspan(val.size());
+
+        return val.size() + sizeof(uint16_t);
+    }
+
+    std::size_t write(const Payload& val, std::span<unsigned char>& buffer) {
+        return write(val.span, buffer);
+    }
 }
 }

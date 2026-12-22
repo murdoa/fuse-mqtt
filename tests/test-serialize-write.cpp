@@ -147,6 +147,41 @@ TEST_CASE("Serialize Enum", "Serialize") {
 
 }
 
+#include <fuse-mqtt/better-enums/enum.hpp>
+
+BETTER_ENUM(TestBetterEnum1_uint8_t, uint8_t, A, B, C);
+BETTER_ENUM(TestBetterEnum2_uint32_t, uint32_t, A, B, C);
+
+TEST_CASE("Serialize Better Enum", "Serialize") {
+
+    SECTION("enum uint8_t") {
+
+        const auto input = TestBetterEnum1_uint8_t::B;
+
+        unsigned char payload[1024] = {0, 0};
+        auto buffer = std::span<unsigned char>{payload};
+        std::size_t bytes_written = serialize::write(input, buffer);
+
+        REQUIRE(bytes_written == sizeof(uint8_t));
+        REQUIRE(payload[0] == 1);
+    }
+
+    SECTION("enum uint32_t") {
+        const auto input = TestBetterEnum2_uint32_t::C;
+
+        unsigned char payload[1024] = {0, 0};
+        auto buffer = std::span<unsigned char>{payload};
+        std::size_t bytes_written = serialize::write(input, buffer);
+
+        REQUIRE(bytes_written == sizeof(uint32_t));
+        REQUIRE(payload[0] == 0);
+        REQUIRE(payload[1] == 0);
+        REQUIRE(payload[2] == 0);
+        REQUIRE(payload[3] == 2);
+    }
+
+}
+
 TEST_CASE("Serialize String", "Serialize") {
 
     SECTION("String 1") {
@@ -350,3 +385,42 @@ TEST_CASE("Fusion Serialize", "Serialize") {
     }
 }
 
+TEST_CASE("span serialize", "Serialize") {
+    unsigned char data[] = { 1, 2, 3, 4 };
+    auto input = std::span<unsigned char>{data};
+
+    // Manual
+    unsigned char payload[1024];
+    auto buffer = std::span<unsigned char>{payload};
+    std::size_t bytes_written = serialize::write(input, buffer);
+
+    REQUIRE(bytes_written == 6);
+    REQUIRE(payload[0] == 0);
+    REQUIRE(payload[1] == 4);
+    REQUIRE(payload[2] == 1);
+    REQUIRE(payload[3] == 2);
+    REQUIRE(payload[4] == 3);
+    REQUIRE(payload[5] == 4);
+}
+
+TEST_CASE("Payload serialize", "Serialize") {
+
+    Payload input{4};
+    input.span[0] = 1;
+    input.span[1] = 2;
+    input.span[2] = 3;
+    input.span[3] = 4;
+
+    // Manual
+    unsigned char payload[1024];
+    auto buffer = std::span<unsigned char>{payload};
+    std::size_t bytes_written = serialize::write(input, buffer);
+
+    REQUIRE(bytes_written == 6);
+    REQUIRE(payload[0] == 0);
+    REQUIRE(payload[1] == 4);
+    REQUIRE(payload[2] == 1);
+    REQUIRE(payload[3] == 2);
+    REQUIRE(payload[4] == 3);
+    REQUIRE(payload[5] == 4);
+}

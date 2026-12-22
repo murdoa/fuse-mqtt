@@ -51,6 +51,10 @@ namespace fusemqtt {
             return write(static_cast<std::underlying_type_t<T>>(val), buffer);
         }
 
+        std::size_t write(const std::span<unsigned char>& val, std::span<unsigned char>& buffer);
+        
+        std::size_t write(const Payload& val, std::span<unsigned char>& buffer);
+        
         template<FusionSequence T>
         std::size_t write(const T& val, std::span<unsigned char>& buffer) { 
 
