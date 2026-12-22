@@ -136,7 +136,11 @@ TEST_CASE("no heap allocations after connect", "[integration][alloc]") {
     ClientCallbacks cb;
     cb.on_connect = [&](bool) { connected = true; };
     cb.on_suback = [&](std::uint64_t, std::string_view, bool granted) { subacks += granted; };
+    std::atomic<std::uint64_t> mismatched { 0 };
     cb.on_message = [&](const Message& m) {
+        // Wildcard dispatch: each message must match its own subscription.
+        if (!m.matched || m.tag != m.qos)
+            mismatched.fetch_add(1, std::memory_order_relaxed);
         (m.qos == 0 ? received0 : received1).fetch_add(1, std::memory_order_relaxed);
     };
     auto c = TcpClient::create(t.io, o, cb);
@@ -146,14 +150,14 @@ TEST_CASE("no heap allocations after connect", "[integration][alloc]") {
     // Everything from here on must be allocation-free.
     const auto before = alloc_counter::snapshot();
 
-    c->subscribe("alloc/q0", 0, 0);
-    c->subscribe("alloc/q1", 1, 1);
+    c->subscribe("alloc/+/q0", 0, 0); // single-level wildcard
+    c->subscribe("alloc/q1/#", 1, 1); // multi-level wildcard
     const bool subscribed = wait_for([&] { return subacks.load() == 2; });
     const char payload[] = "payload-0123456789-payload-0123456789";
     std::uint64_t ok = 0;
     for (std::uint64_t k = 0; k < N; ++k) {
-        ok += queued(c->publish("alloc/q0", payload, 0));
-        ok += queued(c->publish("alloc/q1", payload, 1));
+        ok += queued(c->publish("alloc/sensor/q0", payload, 0));
+        ok += queued(c->publish("alloc/q1/sensor/temp", payload, 1));
     }
     const bool all_received = wait_for([&] { return received0.load() >= N && received1.load() >= N; }, 60s);
     const bool drained = c->wait_until_drained(30s);
@@ -173,6 +177,7 @@ TEST_CASE("no heap allocations after connect", "[integration][alloc]") {
     REQUIRE(drained);
     REQUIRE(after.allocations - before.allocations == 0);
     REQUIRE(stats.handler_heap_fallbacks == 0);
+    REQUIRE(mismatched.load() == 0);
     stop_client(c);
 }
 
@@ -520,4 +525,56 @@ TEST_CASE("keep alive holds an idle connection open", "[integration][keepalive]"
     REQUIRE(s.connects == 1);
     REQUIRE(c->connected());
     stop_client(c);
+}
+
+TEST_CASE("QoS 1: broker killed mid-stream, every message is eventually acknowledged", "[integration][qos1]") {
+    REQUIRE_BROKER();
+    Broker broker; // SIGKILL: the broker loses everything it had not delivered
+    IoThread t;
+    constexpr std::uint64_t N = 20'000;
+    SeqSink sink { N };
+    std::atomic<int> subacks { 0 };
+    std::atomic<int> sub_connects { 0 };
+    auto sub_opts = local_options(broker.port_str(), "kill-sub");
+    ClientCallbacks sub_cb;
+    sub_cb.on_message = [&](const Message& m) { sink.add(seq_of(m)); };
+    sub_cb.on_suback = [&](std::uint64_t, std::string_view, bool g) { subacks += g; };
+    sub_cb.on_connect = [&](bool) { sub_connects.fetch_add(1); };
+    auto sub = TcpClient::create(t.io, sub_opts, sub_cb);
+    sub->start();
+    sub->subscribe("kill/#", 1);
+    REQUIRE(wait_for([&] { return subacks.load() == 1; }));
+
+    std::atomic<int> connects { 0 };
+    auto o = local_options(broker.port_str(), "kill-pub");
+    o.outbound_slots = 32'000; // room for everything: nothing may be dropped
+    ClientCallbacks cb;
+    cb.on_connect = [&](bool) { connects.fetch_add(1); };
+    auto pub = TcpClient::create(t.io, o, cb);
+    pub->start();
+    REQUIRE(wait_for([&] { return connects.load() == 1; }));
+
+    for (std::uint64_t k = 0; k < N; ++k) {
+        REQUIRE(pub->publish("kill/x", seq_payload(k), 1) == PublishResult::Queued);
+        if (k == N / 2) {
+            broker.kill();
+            broker.start();
+        }
+    }
+    REQUIRE(wait_for([&] { return connects.load() >= 2; }));
+    REQUIRE(pub->wait_until_drained(30s)); // the new broker acknowledged every message left
+    const auto s = pub->stats();
+    REQUIRE(s.dropped_overflow == 0);
+    REQUIRE(s.queued == 0);
+
+    // The subscriber resubscribed by itself, and everything published once
+    // the new broker had its subscription arrives.
+    REQUIRE(wait_for([&] { return sub_connects.load() >= 2 && subacks.load() >= 2; }));
+    pub->publish("kill/x", seq_payload(N - 1), 1);
+    REQUIRE(wait_for([&] { std::lock_guard l { sink.mutex }; return sink.seen[N - 1] == 1; }));
+    std::printf("[kill] acked %llu, resent %llu, subscriber saw %llu unique\n",
+        static_cast<unsigned long long>(s.acked), static_cast<unsigned long long>(s.resent),
+        static_cast<unsigned long long>(sink.unique.load()));
+    stop_client(pub);
+    stop_client(sub);
 }
