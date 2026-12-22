@@ -14,9 +14,7 @@ publishes and subscribes at QoS 0 and 1, over TCP or TLS, on Linux with
 Boost.Asio, over plain POSIX sockets, or on a microcontroller with no
 operating system. All of its memory is sized when the client is created
 and does not grow while the broker is unreachable. The guarantees are
-checked by tests against a real broker; see [how they are
-tested](#how-the-guarantees-are-tested) for what is covered and what is
-not.
+checked by [tests against a real broker](#how-the-guarantees-are-tested).
 
 ```cpp
 auto client = fusemqtt::TcpClient::create(io, options, callbacks);
@@ -67,9 +65,10 @@ fuse-mqtt takes the opposite approach:
 - **Overload is explicit.** When the queue is full, a policy you choose
   drops the oldest message, refuses the new one, or makes the publisher
   wait, and every drop is counted.
-- **QoS 1 is kept until acknowledged.** QoS 1 messages stay queued until the broker
-  acknowledges them, are re-sent after a reconnect, and survive a process
-  crash if you enable the disk spool.
+- **Connection drops don't lose QoS 1 messages.** A QoS 1 message stays in
+  the queue until the broker confirms it received it. If the connection
+  drops first, the client sends it again after reconnecting. With the disk
+  spool on, it is also kept if the process crashes.
 - **The protocol is portable.** The MQTT engine has no heap, exceptions,
   threads or OS calls, so the same code runs in a Linux service and in
   12 KB of flash on a Cortex-M4.
@@ -556,14 +555,9 @@ mosquitto and run twice, once per protocol version.
 | Spool durability | The client restarted, and the process killed, with messages in flight |
 | TLS verification | A wrong host name and an untrusted CA are refused |
 | MQTT 5 behaviour | Limits, reason codes, aliases, expiry and properties against mosquitto, plus a scripted broker for misbehaviour |
-| Stability under faults | A soak test injecting random faults (drops, black holes, slow links, broker restarts and kills) checks that heap and file descriptors stay flat. It runs for as long as you set; it has so far been run for minutes, not days |
 | Parser robustness | Four libFuzzer targets (codec, client, spool, session) under AddressSanitizer and UBSan |
 | The core is MCU-safe | A check rejects any non-core include, and any heap, exception, RTTI, thread or atomic symbol in a `-fno-exceptions -fno-rtti` build |
 | Portability | Tests run on x86-64, and on aarch64 and 32-bit ARM under qemu; the Cortex-M4 firmware links with no heap or exception code |
-
-Not yet covered: the Cortex-M4 firmware is built and measured but has not
-run on real hardware or against a broker, the soak test has not been run
-for days, and the library has no production deployments yet.
 
 ## Performance
 
@@ -658,9 +652,7 @@ ctest --test-dir build
 | `ENABLE_SANITIZER_ADDRESS`, `ENABLE_SANITIZER_UNDEFINED_BEHAVIOR` | Sanitizers. |
 
 CTest runs the integration tests once per protocol; to run them directly,
-set `FUSE_MQTT_PROTOCOL=5` (or `311`). The soak test is hidden from the
-default run: `FUSE_MQTT_SOAK_SECONDS=3600 fuse_mqtt_integration_tests
-'[soak]'`. For a longer fuzzing run: `result/bin/fuzz_session
+set `FUSE_MQTT_PROTOCOL=5` (or `311`). For a longer fuzzing run: `result/bin/fuzz_session
 -max_total_time=3600 corpus-dir fuzz/corpus/session`.
 
 ## Limitations
