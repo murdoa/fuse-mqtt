@@ -19,7 +19,7 @@ struct PUBLISH_BASE {
     bool Retain;
 
     std::string topicName;
-    uint16_t packetIdentifier;
+    uint16_t packet_id;
 
     Payload payload;
 
@@ -28,12 +28,12 @@ struct PUBLISH_BASE {
     }
 
     PUBLISH_BASE(const bool DUP_, const QoS_t QoS_, const bool Retain_, const std::string_view topicName_,
-        const uint16_t packetIdentifier_, Payload&& payload_)
+        const uint16_t packet_id_, Payload&& payload_)
         : DUP { DUP_ }
         , QoS { QoS_ }
         , Retain { Retain_ }
         , topicName { topicName_ }
-        , packetIdentifier { packetIdentifier_ }
+        , packet_id { packet_id_ }
         , payload { std::move(payload_) } {
     }
 };
@@ -47,15 +47,15 @@ struct PUBLISH_QOS_0 : public PUBLISH_BASE {
 
 struct PUBLISH_QOS_1 : public PUBLISH_BASE {
     PUBLISH_QOS_1() : PUBLISH_BASE(QoS_t::QoS1) {};
-    PUBLISH_QOS_1(const std::string_view topicName_, Payload&& payload_, const uint16_t packet_id)
-        : PUBLISH_BASE { false, QoS_t::QoS1, false, topicName_, packet_id, std::move(payload_) } {
+    PUBLISH_QOS_1(const std::string_view topicName_, Payload&& payload_, const uint16_t packet_id_)
+        : PUBLISH_BASE { false, QoS_t::QoS1, false, topicName_, packet_id_, std::move(payload_) } {
     }
 };
 
 struct PUBLISH_QOS_2 : public PUBLISH_BASE {
     PUBLISH_QOS_2() : PUBLISH_BASE(QoS_t::QoS2) {};
-    PUBLISH_QOS_2(const std::string_view topicName_, Payload&& payload_, const uint16_t packet_id)
-        : PUBLISH_BASE { false, QoS_t::QoS2, false, topicName_, packet_id, std::move(payload_) } {
+    PUBLISH_QOS_2(const std::string_view topicName_, Payload&& payload_, const uint16_t packet_id_)
+        : PUBLISH_BASE { false, QoS_t::QoS2, false, topicName_, packet_id_, std::move(payload_) } {
     }
 };
 

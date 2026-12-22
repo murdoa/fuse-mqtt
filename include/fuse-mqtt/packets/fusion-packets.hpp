@@ -23,13 +23,13 @@ BOOST_FUSION_ADAPT_STRUCT(fusemqtt::packets::CONNACK, session_present, return_co
 
 
 BOOST_FUSION_ADAPT_STRUCT(fusemqtt::packets::PUBLISH_QOS_0, topicName, payload)
-BOOST_FUSION_ADAPT_STRUCT(fusemqtt::packets::PUBLISH_QOS_1, topicName, packetIdentifier, payload)
-BOOST_FUSION_ADAPT_STRUCT(fusemqtt::packets::PUBLISH_QOS_2, topicName, packetIdentifier, payload)
+BOOST_FUSION_ADAPT_STRUCT(fusemqtt::packets::PUBLISH_QOS_1, topicName, packet_id, payload)
+BOOST_FUSION_ADAPT_STRUCT(fusemqtt::packets::PUBLISH_QOS_2, topicName, packet_id, payload)
 
-BOOST_FUSION_ADAPT_STRUCT(fusemqtt::packets::PUBACK, packetIdentifier)
-BOOST_FUSION_ADAPT_STRUCT(fusemqtt::packets::PUBREC, packetIdentifier)
-BOOST_FUSION_ADAPT_STRUCT(fusemqtt::packets::PUBREL, packetIdentifier)
-BOOST_FUSION_ADAPT_STRUCT(fusemqtt::packets::PUBCOMP, packetIdentifier)
+BOOST_FUSION_ADAPT_STRUCT(fusemqtt::packets::PUBACK, packet_id)
+BOOST_FUSION_ADAPT_STRUCT(fusemqtt::packets::PUBREC, packet_id)
+BOOST_FUSION_ADAPT_STRUCT(fusemqtt::packets::PUBREL, packet_id)
+BOOST_FUSION_ADAPT_STRUCT(fusemqtt::packets::PUBCOMP, packet_id)
 
 
 #endif
