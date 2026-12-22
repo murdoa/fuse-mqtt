@@ -1,8 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
 
-#include <fuse-mqtt/packets/connack.hpp>
+#include <fuse-mqtt/packets/simple.hpp>
 
 using namespace fusemqtt;
+using namespace fusemqtt::packets;
 
 TEST_CASE("CONNACK_Creation", "CONNACK Packet") {
 

@@ -3,6 +3,7 @@
 #include <fuse-mqtt/packets/connect.hpp>
 
 using namespace fusemqtt;
+using namespace fusemqtt::packets;
 
 TEST_CASE("CONNECT_Creation", "CONNECT Packet") {
 

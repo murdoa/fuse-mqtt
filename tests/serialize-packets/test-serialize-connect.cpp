@@ -5,6 +5,7 @@
 #include <fuse-mqtt/packets/fusion-packets.hpp>
 
 using namespace fusemqtt;
+using namespace fusemqtt::packets;
 
 TEST_CASE("CONNECT_Serialization", "CONNECT Packet") {
     SECTION("CONNECT Basic Serialize") {
