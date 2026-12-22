@@ -18,7 +18,7 @@ TEST_CASE("FixedHeader Serialization", "Fixed Header") {
         std::size_t bytes_written = serialize::write(header, buffer);
 
         REQUIRE(bytes_written == 1);
-        REQUIRE((payload[0] >> 4) == static_cast<uint8_t>(PacketType::CONNECT));
+        REQUIRE((payload[0] >> 4) == static_cast<uint8_t>(PacketType_impl::CONNECT));
         REQUIRE((payload[0] & 0xF) == 0);
     }    
     
@@ -35,7 +35,7 @@ TEST_CASE("FixedHeader Serialization", "Fixed Header") {
         std::size_t bytes_written = serialize::write(header, buffer);
 
         REQUIRE(bytes_written == 1);
-        REQUIRE((payload[0] >> 4) == static_cast<uint8_t>(PacketType::PUBLISH));
+        REQUIRE((payload[0] >> 4) == static_cast<uint8_t>(PacketType_impl::PUBLISH));
         REQUIRE((payload[0] & 0xF) == 0);
     }
 
@@ -52,7 +52,7 @@ TEST_CASE("FixedHeader Serialization", "Fixed Header") {
         std::size_t bytes_written = serialize::write(header, buffer);
 
         REQUIRE(bytes_written == 1);
-        REQUIRE((payload[0] >> 4) == static_cast<uint8_t>(PacketType::PUBLISH));
+        REQUIRE((payload[0] >> 4) == static_cast<uint8_t>(PacketType_impl::PUBLISH));
         REQUIRE((payload[0] & 0xF) == ((1<<3) | (2<<1) | 1));
     }
 

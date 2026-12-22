@@ -9,7 +9,7 @@
 namespace fusemqtt {
 
 struct PUBLISH_QOS_0 {
-    constexpr static PacketType packet_type = PacketType::PUBLISH;
+    constexpr static PacketType_impl packet_type = PacketType_impl::PUBLISH;
 
     bool DUP;
     unsigned int QoS;
@@ -20,7 +20,7 @@ struct PUBLISH_QOS_0 {
 };
 
 struct PUBLISH_QOS_1 {
-    constexpr static PacketType packet_type = PacketType::PUBLISH;
+    constexpr static PacketType_impl packet_type = PacketType_impl::PUBLISH;
 
     bool DUP;
     unsigned int QoS;
@@ -33,7 +33,7 @@ struct PUBLISH_QOS_1 {
 };
 
 struct PUBLISH_QOS_2 {
-    constexpr static PacketType packet_type = PacketType::PUBLISH;
+    constexpr static PacketType_impl packet_type = PacketType_impl::PUBLISH;
     
     bool DUP;
     unsigned int QoS;

@@ -10,7 +10,7 @@ namespace fusemqtt {
 
 
 struct CONNECT {
-    constexpr static PacketType packet_type = PacketType::CONNECT;
+    constexpr static PacketType_impl packet_type = PacketType_impl::CONNECT;
 
     union ConnectFlags
     {

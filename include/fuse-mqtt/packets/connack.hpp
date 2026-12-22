@@ -11,7 +11,7 @@ BETTER_ENUM(CONNACK_ReturnCode, uint8_t, Accepted, ProtocolNotSupported, Refused
 
 
 struct CONNACK {
-    constexpr static PacketType packet_type = PacketType::CONNACK;
+    constexpr static PacketType_impl packet_type = PacketType_impl::CONNACK;
 
     bool session_present;
     CONNACK_ReturnCode return_code = +CONNACK_ReturnCode::Accepted;

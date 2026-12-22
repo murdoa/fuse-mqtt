@@ -26,7 +26,11 @@ namespace serialize {
     bool read(std::string& val, std::span<unsigned char>& buffer) { 
         // Length
         uint16_t len;
-        serialize::read(len, buffer);
+        if(!serialize::read(len, buffer))
+            return false;
+
+        if (buffer.size() < len)
+            return false;
 
         // Data
         val = std::string{reinterpret_cast<char*>(buffer.data()), len};

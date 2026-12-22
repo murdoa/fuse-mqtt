@@ -8,11 +8,11 @@ namespace fusemqtt {
 
 
 struct PINGREQ {
-    constexpr static PacketType packet_type = PacketType::PINGREQ;
+    constexpr static PacketType_impl packet_type = PacketType_impl::PINGREQ;
 };
 
 struct PINGRESP {
-    constexpr static PacketType packet_type = PacketType::PINGRESP;
+    constexpr static PacketType_impl packet_type = PacketType_impl::PINGRESP;
 };
 
 

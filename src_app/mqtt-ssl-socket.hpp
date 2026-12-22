@@ -11,11 +11,13 @@ namespace ssl = boost::asio::ssl;
 
 class Socket {
     boost::asio::io_context& io_context;
+    boost::asio::ip::tcp::resolver resolver;
 public:
     boost::asio::ip::tcp::socket socket;
 
     Socket(boost::asio::io_context& io_context_) : 
         io_context{io_context_},
+        resolver{io_context_},
         socket{io_context_} {
 
         (void)(io_context);
@@ -25,13 +27,28 @@ public:
         socket =  boost::asio::ip::tcp::socket{io_context};
         return true;
     }
-
+    
     template<typename Callable>
     void connect(const std::string host, const std::string port, Callable callback) {
-        boost::asio::ip::tcp::resolver resolver(io_context);
-        boost::asio::ip::tcp::resolver::results_type endpoints = resolver.resolve(host, port);
+        boost::asio::ip::tcp::resolver::query query(host, port);
 
-        boost::asio::connect(socket.lowest_layer(), endpoints);
+        resolver.async_resolve(query, [=](const boost::system::error_code& err, boost::asio::ip::tcp::resolver::results_type results) {
+            if (err) {
+                callback(err, "resolver");
+                return;
+            } else {
+                boost::asio::async_connect(socket.lowest_layer(), results, [=]( const boost::system::error_code& err1, const boost::asio::ip::tcp::endpoint&) {
+                    if (err1) {
+                        callback(err, "connect");
+                        return;
+                    } else {
+                        callback({}, "");
+                    }
+
+                });
+
+            }
+        });
     }
 
 
@@ -87,7 +104,6 @@ public:
                         if (err_ssl) {
                             callback(err, "ssl_handshake"); return;
                         }
-
                         callback({}, "");
                     }
 

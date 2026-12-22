@@ -3,9 +3,30 @@
 
 #include <span>
 
+#include "better-enums/enum.hpp"
+
 namespace fusemqtt {
 
-enum class PacketType { Reserved,
+
+BETTER_ENUM(PacketType, uint8_t, 
+            Reserved,
+            CONNECT,
+            CONNACK,
+            PUBLISH,
+            PUBACK,
+            PUBREC,
+            PUBREL,
+            PUBCOMP,
+            SUBSCRIBE,
+            SUBACK,
+            UNSUBSCRIBE,
+            UNSUBACK,
+            PINGREQ,
+            PINGRESP,
+            DISCONNECT,
+            AUTH )
+
+enum class PacketType_impl { Reserved,
     CONNECT,
     CONNACK,
     PUBLISH,
@@ -28,37 +49,37 @@ struct VariableByteInteger {
     VariableByteInteger(uint32_t val_);
 };
 
-constexpr uint8_t get_fixed_header_flags(const PacketType type) {
+constexpr uint8_t get_fixed_header_flags(const PacketType_impl type) {
     switch (type) {
-    case PacketType::Reserved:
+    case PacketType_impl::Reserved:
         return 0;
-    case PacketType::CONNECT:
+    case PacketType_impl::CONNECT:
         return 0;
-    case PacketType::CONNACK:
+    case PacketType_impl::CONNACK:
         return 0;
-    case PacketType::PUBACK:
+    case PacketType_impl::PUBACK:
         return 0;
-    case PacketType::PUBREC:
+    case PacketType_impl::PUBREC:
         return 0;
-    case PacketType::PUBREL:
+    case PacketType_impl::PUBREL:
         return 2;
-    case PacketType::PUBCOMP:
+    case PacketType_impl::PUBCOMP:
         return 0;
-    case PacketType::SUBSCRIBE:
+    case PacketType_impl::SUBSCRIBE:
         return 2;
-    case PacketType::SUBACK:
+    case PacketType_impl::SUBACK:
         return 0;
-    case PacketType::UNSUBSCRIBE:
+    case PacketType_impl::UNSUBSCRIBE:
         return 2;
-    case PacketType::UNSUBACK:
+    case PacketType_impl::UNSUBACK:
         return 0;
-    case PacketType::PINGREQ:
+    case PacketType_impl::PINGREQ:
         return 0;
-    case PacketType::PINGRESP:
+    case PacketType_impl::PINGRESP:
         return 0;
-    case PacketType::DISCONNECT:
+    case PacketType_impl::DISCONNECT:
         return 0;
-    case PacketType::AUTH:
+    case PacketType_impl::AUTH:
         return 0;
     default:
         return 0;
@@ -72,7 +93,7 @@ struct FixedHeader {
     union {
         struct {
             uint8_t flags :4;
-            PacketType type :4;
+            PacketType_impl type :4;
         } bits;
         uint8_t value;
     } bitfield;
@@ -83,12 +104,17 @@ struct FixedHeader {
     FixedHeader(const T& packet) {
         bitfield.bits.type = packet.packet_type;
 
-        if constexpr (T::packet_type == PacketType::PUBLISH) {
+        if constexpr (T::packet_type == PacketType_impl::PUBLISH) {
             bitfield.bits.flags = static_cast<uint8_t>(static_cast<uint8_t>(packet.DUP << 3) | ((packet.QoS & 0x3) << 1) | static_cast<uint8_t>(packet.Retain));
         } else {
             bitfield.bits.flags = get_fixed_header_flags(packet.packet_type);
         }
     }
+
+    auto get_packet_type() const {
+        return PacketType::_from_index_nothrow(static_cast<uint8_t>(bitfield.bits.type));
+    }
+    
 };
 
 struct Payload {
