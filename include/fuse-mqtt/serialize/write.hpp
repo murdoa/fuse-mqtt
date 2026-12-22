@@ -1,12 +1,12 @@
 #ifndef FUSE_MQTT_SERIALIZE_WRITE_HPP
 #define FUSE_MQTT_SERIALIZE_WRITE_HPP
 
-#include "types.hpp"
+#include "../types.hpp"
 
 #include <string>
 #include <optional>
 
-#include "serialize-concepts.hpp"
+#include "concepts.hpp"
 
 namespace fusemqtt {
     namespace serialize {
@@ -44,6 +44,12 @@ namespace fusemqtt {
                 return write(val.value(), buffer);
             }
             return 0;
+        }
+
+        template<BetterEnum T>
+        bool write(const T& val, std::span<unsigned char>& buffer) {
+            typename T::_enumerated better_enum = val;
+            return write(better_enum, buffer);
         }
 
         template<Enum T>

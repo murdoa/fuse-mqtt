@@ -1,0 +1,160 @@
+#include <catch2/catch_test_macros.hpp>
+#include <fuse-mqtt/mqtt-client.hpp>
+#include <fuse-mqtt/packets/fusion-packets.hpp>
+
+#include <functional>
+#include <fuse-mqtt/socket-base.hpp>
+
+
+#include <fmt/format.h>
+
+using namespace fusemqtt;
+
+template <typename ConnectFunc>
+class FakeSocket : public SocketWrapperBase {
+public:
+    ConnectFunc connect_func;
+
+    std::mutex mutex;
+
+    unsigned int calls_create = 0;
+    unsigned int calls_connect = 0;
+    unsigned int calls_close = 0;
+
+    std::size_t total_bytes_written = 0u;
+    std::size_t total_bytes_read = 0u;
+
+    std::vector<uint8_t> write_buffer;
+    std::span<uint8_t> span_written;
+
+    std::vector<uint8_t> read_buffer;
+    std::span<uint8_t> span_read;
+    std::span<uint8_t> span_read_write_data;
+    
+    std::atomic<bool> data_written{false};
+    std::atomic<bool> allow_read{false};
+
+    FakeSocket(boost::asio::io_context& io_context_, ConnectFunc connect_func_)
+        : SocketWrapperBase { io_context_ }
+        , connect_func { connect_func_ }
+        , write_buffer(static_cast<std::size_t>( 8192) )
+        , read_buffer(static_cast<std::size_t>( 8192) )
+        , span_read_write_data{ read_buffer.data(), read_buffer.size() } {
+    }
+
+    bool create() {
+        calls_create += 1;
+        return true;
+    }
+
+    template <typename Callable>
+    void connect(const std::string host, const std::string port, Callable callback) {
+        calls_connect += 1;
+        connect_func(host, port, callback);
+    }
+
+    void close() {
+        calls_close += 1;
+    }
+
+    template<MQTTPacket T>
+    void AddToReadBuffer(const T&& packet) {
+        fusemqtt::serialize::write_packet(packet, span_read_write_data);
+    }
+
+    template <typename MutableBufferSequence, typename ReadHandler>
+    auto async_read_some(const MutableBufferSequence& buffers, ReadHandler&& handler) {
+        // BLOCK UNTIL STORE
+        while(!allow_read.load()) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+        allow_read.store(false);
+
+        // N BYTES
+        const auto nBytes = buffers.size(); //std::min(span_read.size(), buffers.size());
+        total_bytes_read += nBytes;
+
+        // COPY TO CLIENT BUFFER
+        std::memcpy(buffers.data(), span_read.data(), nBytes);
+        span_read = span_read.last(span_read.size() - nBytes);
+        boost::system::error_code err;
+
+        // RETURN TO CLIENT
+        handler(err, nBytes);
+    }
+
+    template <typename ConstBufferSequence, typename WriteHandler>
+    auto async_write_some(const ConstBufferSequence& buffers, WriteHandler&& handler) {
+        total_bytes_written += buffers.size();
+
+        std::memcpy(write_buffer.data(), buffers.data(), buffers.size());
+
+        span_written = std::span<uint8_t>{write_buffer.data(), buffers.size() };
+
+        boost::system::error_code err;
+        data_written.store(true);
+        handler(err, buffers.size());
+    }
+
+    void allow_one_read() {
+        allow_read.store(true);
+        while(allow_read.load()) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+    }
+
+    void wait_for_write() {
+        while(!data_written.load()) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+    }
+};
+
+void compare_range(std::span<const unsigned char> ref, std::span<const unsigned char> out) {
+    REQUIRE(ref.size() == out.size());
+    for (unsigned int i = 0; i < ref.size(); i += 1) {
+        REQUIRE(ref[i] == out[i]);
+    }
+}
+
+TEST_CASE("Test Connect", "MQTT Client") {
+
+    const std::string host = "localhost";
+    const std::string port = "1883";
+    std::atomic<bool> open_callback_fired{false};
+
+    auto open_callback = [](const std::string host_, const std::string port_, auto callback) {
+        //spdlog::info("OPEN_CALLBACK");
+        //open_callback_fired.store(true);
+        //REQUIRE(host == host_);
+        //REQUIRE(port == port_);
+        callback({}, SocketConnectStage::Finished);
+    };
+
+    // IO_CONTEXT, WORK GUARD, THREAD
+    boost::asio::io_context io_context;
+    boost::asio::executor_work_guard<boost::asio::io_context::executor_type> work_guard(io_context.get_executor());
+    auto thread = std::thread{[&](){ io_context.run(); }};
+
+    // CREATE CLIENT
+    auto client = fusemqtt::CreateClient(io_context, FakeSocket{io_context, open_callback}, host, port, "ClientID", true, 20, {}, "username", "password");
+    auto& socket = client->get_socket();
+
+    client->start_connect();
+
+    //REQUIRE(socket_opened.load());
+
+    // VERIFY CONNECT PACKET
+    socket.wait_for_write();
+    const uint8_t connect_output[] = { 0x10, 0x28, 0x00, 0x04, 0x4D, 0x51, 0x54, 0x54, 0x04, 0xC2, 0x00, 0x14, 0x00, 0x08, 0x43, 0x6C, 0x69, 0x65, 0x6E, 0x74, 0x49, 0x44, 0x00, 0x08, 0x75, 0x73, 0x65, 0x72, 0x6E, 0x61, 0x6D, 0x65, 0x00, 0x08, 0x70, 0x61, 0x73, 0x73, 0x77, 0x6F, 0x72, 0x64 };
+    compare_range(socket.span_written, connect_output);
+
+    /*socket.AddToReadBuffer(fusemqtt::CONNACK{ 0, fusemqtt::CONNACK_ReturnCode::Accepted});
+
+    // CONNACK HDR
+    socket.allow_one_read();
+    // CONNACK Payload
+    socket.allow_one_read();
+    // EMPTY BUFFER AND CLOSE SOCKET
+    socket.allow_one_read();
+
+    //REQUIRE(total_bytes_written.load() == 42);
+    //REQUIRE(total_bytes_read.load() == 6);*/
+
+    work_guard.reset();
+    thread.join();
+}

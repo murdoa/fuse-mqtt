@@ -1,4 +1,4 @@
-#include <fuse-mqtt/serialize-read.hpp>
+#include <fuse-mqtt/serialize/read.hpp>
 
 namespace fusemqtt {
 

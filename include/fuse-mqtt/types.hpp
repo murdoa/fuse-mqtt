@@ -7,6 +7,8 @@
 
 #include "better-enums/enum.hpp"
 
+#include <spdlog/spdlog.h>
+
 namespace fusemqtt {
 
 template <typename T, typename Parameter>
@@ -23,7 +25,7 @@ private:
     T value_;
 };
 
-BETTER_ENUM(QoS_t, int, QoS0, QoS1, QoS2)
+BETTER_ENUM(QoS_t, unsigned int, QoS0, QoS1, QoS2, Error)
 
 BETTER_ENUM(PacketType, uint8_t,
     Reserved,
@@ -122,7 +124,7 @@ struct FixedHeader {
         bitfield.bits.type = packet.packet_type;
 
         if constexpr (T::packet_type == PacketType_impl::PUBLISH) {
-            bitfield.bits.flags = static_cast<uint8_t>(static_cast<uint8_t>(packet.DUP << 3) | ((packet.QoS & 0x3) << 1) | static_cast<uint8_t>(packet.Retain)) & 0xF;
+            bitfield.bits.flags = static_cast<uint8_t>(static_cast<uint8_t>(packet.DUP << 3) | ((packet.QoS._to_integral() & 0x3) << 1) | static_cast<uint8_t>(packet.Retain)) & 0xF;
         } else {
             bitfield.bits.flags = get_fixed_header_flags(packet.packet_type);
         }
@@ -190,6 +192,14 @@ public:
         : payload { std::make_unique<unsigned char[]>(size) }
         , span { payload.get(), size }
         , type { PayloadType::Owning } { }
+
+    // TODO: REMOVE COPY CONSTRUCTOR REQUIREMENT
+    Payload(const Payload& o)
+        : payload { std::make_unique<unsigned char[]>(o.span.size())}
+        , span { payload.get(), o.span.size() }
+        , type { o.type } { 
+            std::memcpy(payload.get(), o.payload.get(), o.span.size());
+        }
 
     Payload(Payload&& o)
         : payload { std::move(o.payload) }

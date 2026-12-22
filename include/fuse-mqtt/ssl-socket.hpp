@@ -5,75 +5,18 @@
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/ssl.hpp>
 
-#include <spdlog/spdlog.h>
-
-#include <fuse-mqtt/better-enums/enum.hpp>
+#include "socket-base.hpp"
 
 namespace ssl = boost::asio::ssl;
 
-BETTER_ENUM(SocketConnectStage, 
-    unsigned int,
-    Resolver,
-    Connect,
-    SSL_SetVerifyMode,
-    SSL_SetVerifyCallback,
-    SSL_Handshake,
-    Finished)
-
-
-class Socket {
-    boost::asio::io_context& io_context;
+class SSLSocket : public SocketWrapperBase {
     boost::asio::ip::tcp::resolver resolver;
-
-public:
-    boost::asio::ip::tcp::socket socket;
-
-    Socket(boost::asio::io_context& io_context_)
-        : io_context { io_context_ }
-        , resolver { io_context_ }
-        , socket { io_context_ } {
-
-        (void)(io_context);
-    }
-
-    bool create() {
-        socket = boost::asio::ip::tcp::socket { io_context };
-        return true;
-    }
-
-    template <typename Callable>
-    void connect(const std::string host, const std::string port, Callable callback) {
-        boost::asio::ip::tcp::resolver::query query(host, port);
-
-        resolver.async_resolve(query, [=, this](const boost::system::error_code& err, boost::asio::ip::tcp::resolver::results_type results) {
-            if (err) {
-                callback(err, SocketConnectStage::Resolver);
-                return;
-            } else {
-                boost::asio::async_connect(socket.lowest_layer(), results, [=, this](const boost::system::error_code& err1, const boost::asio::ip::tcp::endpoint&) {
-                    if (err1) {
-                        callback(err, SocketConnectStage::Connect);
-                        return;
-                    } else {
-                        callback({}, SocketConnectStage::Finished);
-                    }
-                });
-            }
-        });
-    }
-};
-
-class SSLSocket {
-    boost::asio::io_context& io_context;
-    boost::asio::ip::tcp::resolver resolver;
-
     ssl::context ctx;
-
-public:
     ssl::stream<boost::asio::ip::tcp::socket> socket;
+public:
 
     SSLSocket(boost::asio::io_context& io_context_)
-        : io_context { io_context_ }
+        : SocketWrapperBase { io_context_ }
         , resolver { io_context_ }
         , ctx { ssl::context::sslv23 }
         , socket { io_context_, ctx } {
@@ -82,11 +25,12 @@ public:
     }
 
     bool create() {
-        //socket = ssl::stream<boost::asio::ip::tcp::socket> { io_context, ctx };
+        close();
+        socket = ssl::stream<boost::asio::ip::tcp::socket> { io_context, ctx };
         return true;
     }
 
-    template <typename Callable>
+    template <SocketConnectCallback Callable>
     void connect(const std::string host, const std::string port, Callable callback) {
         boost::asio::ip::tcp::resolver::query query(host, port);
 
@@ -121,6 +65,21 @@ public:
                 });
             }
         });
+    }
+
+    void close() {
+        if (socket.lowest_layer().is_open())
+            socket.lowest_layer().close();
+    }
+
+    template <typename MutableBufferSequence, typename ReadHandler>
+    auto async_read_some(const MutableBufferSequence& buffers, ReadHandler&& handler) {
+        return socket.async_read_some(buffers, handler);
+    }
+
+    template <typename ConstBufferSequence, typename WriteHandler>
+    auto async_write_some(const ConstBufferSequence& buffers, WriteHandler&& handler) {
+        return socket.async_write_some(buffers, handler);
     }
 };
 

@@ -1,7 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <fuse-mqtt/packets/connect.hpp>
-#include <fuse-mqtt/serialize-write.hpp>
+#include <fuse-mqtt/serialize/write.hpp>
 #include <fuse-mqtt/packets/fusion-packets.hpp>
 
 using namespace fusemqtt;

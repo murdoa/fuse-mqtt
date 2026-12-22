@@ -1,7 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <boost/fusion/include/for_each.hpp>
 
-#include <fuse-mqtt/serialize-write.hpp>
+#include <fuse-mqtt/serialize/write.hpp>
 #include <fuse-mqtt/packets/fusion-packets.hpp>
 
 #include <span>

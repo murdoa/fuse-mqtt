@@ -1,12 +1,12 @@
 #ifndef FUSE_MQTT_SERIALIZE_SIZE_HPP
 #define FUSE_MQTT_SERIALIZE_SIZE_HPP
 
-#include "types.hpp"
+#include "../types.hpp"
 
 #include <optional>
 #include <string>
 
-#include "serialize-concepts.hpp"
+#include "concepts.hpp"
 
 namespace fusemqtt {
 namespace serialize {
@@ -14,7 +14,7 @@ namespace serialize {
     template <FusionSequence T>
     std::size_t size(const T& val);
 
-    constexpr std::size_t size(const VariableByteInteger& val) {
+    inline constexpr std::size_t size(const VariableByteInteger& val) {
         unsigned int x = val.value;
         std::size_t i = 0;
 
@@ -37,7 +37,7 @@ namespace serialize {
         return size(val.value);
     }
 
-    std::size_t size(const std::string& val) {
+    inline std::size_t size(const std::string& val) {
         const uint16_t len = static_cast<uint16_t>(val.length());
         return serialize::size(len) + val.length();
     }
@@ -55,12 +55,17 @@ namespace serialize {
         return size(static_cast<std::underlying_type_t<T>>(val));
     }
 
-    std::size_t size(const std::span<unsigned char>& val) {
+    inline std::size_t size(const std::span<unsigned char>& val) {
         return val.size();
     }
 
-    std::size_t size(const Payload& val) {
+    inline std::size_t size(const Payload& val) {
         return val.span.size();
+    }
+
+    template<BetterEnum T>
+    std::size_t size(const T& val) {
+        return sizeof(typename T::_enumerated);
     }
 
     template <FusionSequence T>

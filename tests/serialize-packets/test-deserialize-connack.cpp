@@ -1,7 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <fmt/format.h>
-#include <fuse-mqtt/serialize-read.hpp>
+#include <fuse-mqtt/serialize/read.hpp>
 #include <fuse-mqtt/packets/connack.hpp>
 #include <fuse-mqtt/packets/fusion-packets.hpp>
 

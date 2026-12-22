@@ -1,4 +1,4 @@
-#include <fuse-mqtt/serialize-write.hpp>
+#include <fuse-mqtt/serialize/write.hpp>
 
 namespace fusemqtt {
 

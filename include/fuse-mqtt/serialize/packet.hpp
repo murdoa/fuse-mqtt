@@ -1,9 +1,9 @@
 #ifndef FUSE_MQTT_SERIALIZE_PACKET_HPP
 #define FUSE_MQTT_SERIALIZE_PACKET_HPP
 
-#include "serialize-read.hpp"
-#include "serialize-size.hpp"
-#include "serialize-write.hpp"
+#include "read.hpp"
+#include "size.hpp"
+#include "write.hpp"
 
 namespace fusemqtt {
 

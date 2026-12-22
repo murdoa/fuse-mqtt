@@ -2,25 +2,22 @@
 
 #include <fmt/format.h>
 #include <fuse-mqtt/types.hpp>
-#include <fuse-mqtt/serialize-write.hpp>
+#include <fuse-mqtt/serialize/read.hpp>
 
 using namespace fusemqtt;
 
-TEST_CASE("VariableByteInteger encoding", "VariableByteInteger") {
+TEST_CASE("VariableByteInteger decoding", "VariableByteInteger") {
 
-	const auto test_varint = [](unsigned int x, unsigned int reqlen, unsigned char req1, unsigned char req2, unsigned char req3, unsigned char req4) {
-		auto varInt = VariableByteInteger{x};
+	const auto test_varint = [](unsigned int require, unsigned int reqlen, unsigned char val1, unsigned char val2, unsigned char val3, unsigned char val4) {
+		VariableByteInteger varInt; 
 
-		unsigned char buffer[4] = {0,0,0,0};
+		unsigned char buffer[4] = {val1, val2, val3, val4};
 		auto span = std::span<unsigned char>{buffer};
-		unsigned long len = serialize::write(varInt, span);
+		bool success = serialize::read(varInt, span);
 
-		SECTION(fmt::format("Encode {}", x)) {
-			REQUIRE(len == reqlen);
-			REQUIRE(buffer[0] == req1);
-			REQUIRE(buffer[1] == req2);
-			REQUIRE(buffer[2] == req3);
-			REQUIRE(buffer[3] == req4);
+		SECTION(fmt::format("Decode {:#X},{:#X},{:#X},{:#X}", val1, val2, val3, val4)) {
+			REQUIRE(success);
+			REQUIRE(varInt.value == require);
 		}
 	};
 
