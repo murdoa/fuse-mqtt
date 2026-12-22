@@ -7,6 +7,9 @@
 
 #include "socket-base.hpp"
 
+
+namespace fusemqtt {
+
 namespace ssl = boost::asio::ssl;
 
 class SSLSocket : public SocketWrapperBase {
@@ -82,5 +85,7 @@ public:
         return socket.async_write_some(buffers, handler);
     }
 };
+
+}
 
 #endif
