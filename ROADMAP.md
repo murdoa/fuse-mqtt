@@ -45,8 +45,15 @@ use Boost.MQTT5.
 
 ## Milestones
 
-- [ ] **M1 Measure.** Allocation-counting test and mosquitto integration
+- [x] **M1 Measure.** Allocation-counting test and mosquitto integration
       harness. These report the current state; failures are expected.
+      Baseline (legacy client, 10k publishes, 14-char topic):
+      QoS 0 had 0 allocations per publish, but only because of a non-owning
+      payload and the small-string optimisation (longer topics allocate).
+      QoS 1 had 1.00 allocations per publish, and the 10-slot pool overwrote
+      unacknowledged messages, losing them. The legacy write path also
+      serializes every packet into one shared buffer while earlier writes
+      may still be in flight.
 - [ ] **M2 Zero-copy publish.** Serialize PUBLISH straight into a pool slot
       (one copy, no `std::string`, no owning payload).
 - [ ] **M3 QoS 1 correctness.** Resend with DUP on reconnect; session present.

@@ -18,7 +18,7 @@
 
           nativeBuildInputs = [ pkgs.cmake pkgs.ninja ];
           buildInputs = [ pkgs.boost pkgs.openssl pkgs.fmt pkgs.spdlog ];
-          nativeCheckInputs = [ pkgs.catch2_3 ];
+          nativeCheckInputs = [ pkgs.catch2_3 pkgs.mosquitto ];
 
           cmakeFlags = [
             "-DFETCHCONTENT_FULLY_DISCONNECTED=ON"
@@ -33,7 +33,7 @@
 
         devShells.default = pkgs.mkShell {
           inputsFrom = [ fuse-mqtt ];
-          packages = [ pkgs.catch2_3 pkgs.gbenchmark pkgs.clang-tools pkgs.gdb ];
+          packages = [ pkgs.catch2_3 pkgs.mosquitto pkgs.gbenchmark pkgs.clang-tools pkgs.gdb ];
         };
       });
 }
