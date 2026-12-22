@@ -62,6 +62,10 @@ function(set_project_warnings project_name)
       -Wduplicated-branches # warn if if / else branches have duplicated code
       -Wlogical-op # warn about logical operations being used where bitwise were probably wanted
       -Wuseless-cast # warn if you perform a cast to the same type
+      # Flow-sensitive warnings with known GCC false positives (Boost.Asio,
+      # std::optional<std::string> at -O3): keep them visible, not fatal
+      -Wno-error=null-dereference
+      -Wno-error=maybe-uninitialized
   )
 
   if(MSVC)
