@@ -1,0 +1,137 @@
+# fuse-mqtt
+
+An MQTT 3.1.1 client for long-running devices, built on Boost.Asio. It
+publishes and subscribes at QoS 0 and 1.
+
+All of its memory is allocated when the client is created. Once connected it
+makes no heap allocations, and its memory use does not grow, however long the
+broker is unreachable. When the outbound queue is full, an overflow policy you
+choose decides what happens, and every dropped message is counted.
+
+These properties are checked by tests that run against a real mosquitto
+broker, including broker crashes and a degraded network link. See
+[ROADMAP.md](ROADMAP.md) for the full list and [BENCHMARKS.md](BENCHMARKS.md)
+for a comparison with Boost.MQTT5.
+
+Not supported: QoS 2, MQTT 5, WebSockets, and platforms without an OS.
+
+## Example
+
+```cpp
+#include <fuse-mqtt/client.hpp>
+
+boost::asio::io_context io;
+
+fusemqtt::ClientOptions options;
+options.host = "broker.local";
+options.client_id = "sensor-17";
+options.outbound_slots = 512;      // up to 512 queued messages...
+options.outbound_slot_size = 256;  // ...of up to 256 bytes each (128 KiB, fixed)
+options.overflow = fusemqtt::OverflowPolicy::DropOldest;
+
+fusemqtt::ClientCallbacks callbacks;
+callbacks.on_message = [](const fusemqtt::Message& m) {
+    // m.topic and m.payload are views into the receive buffer,
+    // valid only during this call.
+};
+
+auto client = fusemqtt::TcpClient::create(io, options, callbacks);
+client->subscribe("commands/sensor-17/#", 1);
+client->start();
+
+// publish() is thread-safe and never allocates.
+client->publish("telemetry/sensor-17", "21.5", 1);
+
+io.run();
+```
+
+`examples/consumer/` is a complete program that publishes one message and
+prints what comes back. `src_app/` is a longer example with command-line
+options.
+
+For TLS, use `fusemqtt::TlsClient` and pass a `boost::asio::ssl::context&`
+after the callbacks. By default the broker's certificate must match `host`.
+
+## Threading
+
+- One thread runs the `io_context`. Callbacks run on that thread.
+- `publish`, `subscribe`, `unsubscribe`, `stats` and `stop` may be called from
+  any thread.
+- `wait_until_drained` must not be called on the `io_context` thread.
+- With the `Block` policy, `publish` waits for space. Called on the
+  `io_context` thread it cannot wait, so it returns `WouldDeadlock` instead.
+
+## Memory
+
+The client allocates, once:
+
+| What | Size |
+|---|---|
+| Outbound queue | `outbound_slots × outbound_slot_size` |
+| Receive buffer | `receive_buffer_size` (larger incoming messages are skipped) |
+| Subscription table | `max_subscriptions × max_filter_length` |
+| Asio handler memory | 4 × 1 KiB |
+
+`stats()` reports how many messages are queued (`queued`) out of
+`capacity`. Choose `outbound_slots` for
+the longest outage you need to ride out: at 1 message a second, 3,600 slots
+cover an hour.
+
+Reconnecting performs a DNS lookup, which allocates briefly. Memory use does
+not grow.
+
+## Overflow policies
+
+| Policy | When the queue is full |
+|---|---|
+| `DropOldest` (default) | The oldest message is dropped. `publish` returns `QueuedDroppedOldest`. |
+| `RejectNew` | The new message is refused. `publish` returns `Rejected`. |
+| `Block` | `publish` waits until there is room or the client stops. |
+
+`stats()` counts drops, rejections, resends, skipped messages and connection
+losses.
+
+## Using it in a project
+
+The library is header-only. It needs a C++20 compiler, Boost 1.79 or later,
+and OpenSSL.
+
+Installed (`cmake --install`, or the Nix package):
+
+```cmake
+find_package(fuse_mqtt 1.0 REQUIRED)
+target_link_libraries(my_app PRIVATE fuse_mqtt::fuse_mqtt)
+```
+
+From a source checkout or a git submodule:
+
+```cmake
+add_subdirectory(fuse-mqtt)
+target_link_libraries(my_app PRIVATE fuse_mqtt::fuse_mqtt)
+```
+
+Nix flake:
+
+```nix
+inputs.fuse-mqtt.url = "path:/path/to/fuse-mqtt";
+# buildInputs = [ fuse-mqtt.packages.${system}.default ];
+```
+
+## Building and testing
+
+```sh
+nix build          # builds and runs every test, including against mosquitto
+nix flake check    # also builds examples/consumer both ways
+nix develop        # shell with compilers, Boost, Catch2, mosquitto
+```
+
+Without Nix:
+
+```sh
+cmake -B build -G Ninja -DFUSE_MQTT_ENABLE_TESTING=ON
+cmake --build build
+ctest --test-dir build   # integration tests need mosquitto on PATH
+```
+
+Other options: `FUSE_MQTT_BUILD_APP`, `FUSE_MQTT_BUILD_BENCHMARK`, and
+`ENABLE_SANITIZER_ADDRESS` / `ENABLE_SANITIZER_UNDEFINED_BEHAVIOR`.

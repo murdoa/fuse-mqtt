@@ -1,109 +1,86 @@
-cmake_minimum_required(VERSION 3.15)
+cmake_minimum_required(VERSION 3.21)
 
-# Set the project name to your project name, my project isn't very descriptive
-project(fuse_mqtt CXX)
-include(cmake/StandardProjectSettings.cmake)
-#include(cmake/PreventInSourceBuilds.cmake)
+project(fuse_mqtt
+  VERSION 1.0.0
+  DESCRIPTION "Bounded-memory MQTT 3.1.1 client on Boost.Asio"
+  LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 20)
+option(FUSE_MQTT_ENABLE_TESTING "Build the tests" OFF)
+option(FUSE_MQTT_BUILD_APP "Build the example app" OFF)
+option(FUSE_MQTT_BUILD_BENCHMARK "Build the Boost.MQTT5 comparison benchmark" OFF)
+option(FUSE_MQTT_INSTALL "Generate install rules" ${PROJECT_IS_TOP_LEVEL})
 
-# Link this 'library' to set the c++ standard / compile-time options requested
-add_library(fuse_mqtt_options INTERFACE)
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
 
-target_compile_options(fuse_mqtt_options INTERFACE -Wno-unused-variable)
-target_compile_options(fuse_mqtt_options INTERFACE -Wno-unused-parameter)
-
-if(CMAKE_CXX_COMPILER_ID MATCHES ".*Clang")
-  option(ENABLE_BUILD_WITH_TIME_TRACE "Enable -ftime-trace to generate time tracing .json files on clang" OFF)
-  if(ENABLE_BUILD_WITH_TIME_TRACE)
-    target_compile_options(fuse_mqtt_options INTERFACE -ftime-trace)
-  endif()
+# ---- dependencies -------------------------------------------------------------
+if(POLICY CMP0167)
+  cmake_policy(SET CMP0167 NEW) # use BoostConfig.cmake
 endif()
-
-# Link this 'library' to use the warnings specified in CompilerWarnings.cmake
-add_library(fuse_mqtt_warnings INTERFACE)
-
-# enable cache system
-include(cmake/Cache.cmake)
-
-# Add linker configuration
-include(cmake/Linker.cmake)
-configure_linker(fuse_mqtt_options)
-
-# standard compiler warnings
-include(cmake/CompilerWarnings.cmake)
-set_project_warnings(fuse_mqtt_warnings)
-
-# sanitizer options if supported by compiler
-include(cmake/Sanitizers.cmake)
-enable_sanitizers(fuse_mqtt_options)
-
-# enable doxygen
-include(cmake/Doxygen.cmake)
-enable_doxygen()
-
-# allow for static analysis options
-include(cmake/StaticAnalyzers.cmake)
-
-option(FUSE_MQTT_ENABLE_TESTING "Enable Test Builds" OFF)
-option(FUSE_MQTT_BUILD_APP "Enable app build" OFF)
-option(FUSE_MQTT_BUILD_BENCHMARK "Enable benchmark build" OFF)
-
-# Include FetchContent for depedencies
-include(FetchContent)
-set(FETCHCONTENT_UPDATES_DISCONNECTED OFF)
-set(FETCHCONTENT_QUIET OFF)
-include(cmake/AddLib.cmake)
-include(cmake/LinkSystemLib.cmake)
-
-add_library(fuse_mqtt_libs INTERFACE)
-
-# Build deps
-ADD_LIB(LIB_ID          fmt::fmt
-        PACKAGE         fmt
-        SUBDIR_NAME     "fmt"
-        GIT_REPOSITORY  https://github.com/fmtlib/fmt.git
-        GIT_TAG         acad8cfab122b8d51a53ddc334870041c7fd8199)
-
-set(SPDLOG_FMT_EXTERNAL ON)
-ADD_LIB(LIB_ID           spdlog::spdlog
-        PACKAGE         spdlog
-        SUBDIR_NAME     "spdlog"
-        GIT_REPOSITORY  https://github.com/gabime/spdlog.git
-        GIT_TAG         b3560d15671d36bc7c176439f1367c0938bc810f)
-                
-# Find Boost
-find_package(Boost 1.78 REQUIRED)
-target_link_libraries(fuse_mqtt_libs INTERFACE Boost::headers)
-
-
-
+find_package(Boost 1.79 REQUIRED)
 if(APPLE AND NOT OPENSSL_ROOT_DIR AND EXISTS "/opt/homebrew/opt/openssl/")
   set(OPENSSL_ROOT_DIR "/opt/homebrew/opt/openssl/")
 endif()
 find_package(OpenSSL REQUIRED)
-target_link_libraries(fuse_mqtt_libs INTERFACE OpenSSL::Crypto)
-target_link_libraries(fuse_mqtt_libs INTERFACE OpenSSL::SSL)
+find_package(Threads REQUIRED)
 
+# ---- the library (header-only) --------------------------------------------------
+add_library(fuse_mqtt INTERFACE)
+add_library(fuse_mqtt::fuse_mqtt ALIAS fuse_mqtt)
+add_library(murdoa::fuse_mqtt ALIAS fuse_mqtt) # older name
+target_compile_features(fuse_mqtt INTERFACE cxx_std_20)
+target_include_directories(fuse_mqtt INTERFACE
+  $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+target_link_libraries(fuse_mqtt INTERFACE Boost::headers OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
 
+if(FUSE_MQTT_INSTALL)
+  install(TARGETS fuse_mqtt EXPORT fuse_mqttTargets)
+  install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+  set(FUSE_MQTT_CMAKE_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/fuse_mqtt)
+  install(EXPORT fuse_mqttTargets NAMESPACE fuse_mqtt:: DESTINATION ${FUSE_MQTT_CMAKE_DIR})
+  configure_package_config_file(cmake/fuse_mqttConfig.cmake.in
+    ${PROJECT_BINARY_DIR}/fuse_mqttConfig.cmake INSTALL_DESTINATION ${FUSE_MQTT_CMAKE_DIR})
+  write_basic_package_version_file(${PROJECT_BINARY_DIR}/fuse_mqttConfigVersion.cmake
+    COMPATIBILITY SameMajorVersion ARCH_INDEPENDENT)
+  install(FILES ${PROJECT_BINARY_DIR}/fuse_mqttConfig.cmake ${PROJECT_BINARY_DIR}/fuse_mqttConfigVersion.cmake
+    DESTINATION ${FUSE_MQTT_CMAKE_DIR})
+endif()
 
-target_link_libraries_system(fuse_mqtt_libs fmt::fmt)
-target_link_libraries_system(fuse_mqtt_libs spdlog::spdlog)
+# ---- development builds only -------------------------------------------------------
+# Warnings-as-errors, sanitizers and the like apply to this project's own
+# tests, app and benchmark, never to code that consumes the library.
+if(NOT PROJECT_IS_TOP_LEVEL)
+  return()
+endif()
 
-add_subdirectory(src)
+include(cmake/StandardProjectSettings.cmake)
+
+add_library(fuse_mqtt_options INTERFACE)
+add_library(fuse_mqtt_warnings INTERFACE)
+include(cmake/Cache.cmake)
+include(cmake/Linker.cmake)
+configure_linker(fuse_mqtt_options)
+include(cmake/CompilerWarnings.cmake)
+set_project_warnings(fuse_mqtt_warnings)
+include(cmake/Sanitizers.cmake)
+enable_sanitizers(fuse_mqtt_options)
+include(cmake/Doxygen.cmake)
+enable_doxygen()
+include(cmake/StaticAnalyzers.cmake)
+
+include(FetchContent)
+include(cmake/AddLib.cmake)
 
 if(FUSE_MQTT_ENABLE_TESTING)
   enable_testing()
-  message("Building Tests.")
   add_subdirectory(tests)
 endif()
 
 if(FUSE_MQTT_BUILD_APP)
-  message("Building APP.")
   add_subdirectory(src_app)
 endif()
 
 if(FUSE_MQTT_BUILD_BENCHMARK)
-  message("Building Benchmark.")
   add_subdirectory(src_benchmark)
 endif()
