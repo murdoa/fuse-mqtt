@@ -60,7 +60,7 @@ struct Callback {
 };
 
 struct KeepAliveHandler {
-    asio::deadline_timer timer;
+    asio::steady_timer timer;
     const unsigned int keepAliveTime;
 
     KeepAliveHandler(asio::io_context& io_context_, unsigned int keepAliveTime_)
@@ -68,7 +68,7 @@ struct KeepAliveHandler {
         , keepAliveTime { keepAliveTime_ } { }
 
     void register_(auto client) {
-        timer.expires_from_now(boost::posix_time::seconds(keepAliveTime));
+        timer.expires_after(std::chrono::seconds(keepAliveTime));
 
         timer.async_wait([=, this](const system::error_code& err) {
             if (err) {
@@ -96,7 +96,7 @@ struct KeepAliveHandler {
 
 struct DisconnectHandler {
 
-    asio::deadline_timer timer;
+    asio::steady_timer timer;
     krn::duration<int> delay_time;
     krn::time_point<krn::steady_clock> timeLastAttempted;
     krn::time_point<krn::steady_clock> timeLastConnected;
@@ -117,7 +117,7 @@ struct DisconnectHandler {
             delay_time = 0s;
 
         spdlog::info("Attempting reconnect delay time: {}s", delay_time.count());
-        timer.expires_from_now(boost::posix_time::seconds(delay_time.count()));
+        timer.expires_after(std::chrono::seconds(delay_time.count()));
 
         timer.async_wait([=, this](const system::error_code& err) {
             if (err) {
@@ -205,7 +205,7 @@ public:
     void disconnect() {
         isPlannedDC.store(true);
         // socket is not thread safe wrap close in strand
-        strand.post([me = this->shared_from_this()]() {
+        asio::post(strand, [me = this->shared_from_this()]() {
             me->socket.close();
         });
     }
@@ -312,7 +312,7 @@ public:
             pool.for_each([&](auto& unsent_msg) {
                 // Set the DUP flag for resend
                 // msg.buffer.get()[0] |= (1<<3);
-                strand.post([=, me = this->shared_from_this(), packet_id = unsent_msg.packet_id]() {
+                asio::post(strand, [=, me = this->shared_from_this(), packet_id = unsent_msg.packet_id]() {
                     me->pool.find(packet_id, [&](auto& msg) {
                         auto buffer_span = msg.payload.get_buffer_const(msg.payload_len);
                         boost::asio::async_write(me->socket, buffer_span, [=](const boost::system::error_code&, std::size_t) {});
@@ -326,7 +326,7 @@ public:
     }
 
     void operator()(const packets::PUBACK& packet) {
-        strand.post([=, me = this->shared_from_this(), id = packet.packet_id]() {
+        asio::post(strand, [=, me = this->shared_from_this(), id = packet.packet_id]() {
             auto removed = me->pool.remove(id);
             if (removed == 0)
                 spdlog::error("Not removed {}", id);
@@ -350,7 +350,7 @@ public:
     template <MQTTPacket T, typename Callable>
     bool write_packet_no_check(T&& payload, Callable callback) {
         writesInProgress.fetch_add(1, std::memory_order_seq_cst);
-        strand.post([me = this->shared_from_this(), packet = std::move(payload), callback = callback]() {
+        asio::post(strand, [me = this->shared_from_this(), packet = std::move(payload), callback = callback]() {
             me->keepAliveHandler.reset(me.get());
 
             auto write_span = me->bufferWrite.template get_full_span<unsigned char>();
@@ -406,7 +406,7 @@ public:
         }
 
         writesInProgress.fetch_add(1, std::memory_order_seq_cst);
-        strand.post([me = this->shared_from_this(), topic, packet = packets::PUBLISH_QOS_1 { topic, fusemqtt::Payload::CreateOwning(msg), 0 }]() mutable {
+        asio::post(strand, [me = this->shared_from_this(), topic, packet = packets::PUBLISH_QOS_1 { topic, fusemqtt::Payload::CreateOwning(msg), 0 }]() mutable {
             packet.packet_id = me->packet_id++;
             if (me->packet_id == 0)
                 me->packet_id = 1;
