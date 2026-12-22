@@ -28,7 +28,6 @@ namespace fusemqtt {
 
             std::copy(std::rend(buffer) - sizeof(T) , std::rend(buffer), std::begin(swap.arr));
             val = swap.val;
-
             buffer = buffer.subspan(sizeof(T));
 
             return true;

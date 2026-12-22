@@ -9,7 +9,10 @@
 
 #include <spdlog/spdlog.h>
 
+#include "concept_.hpp"
+
 namespace fusemqtt {
+
 
 template <typename T, typename Parameter>
 class NamedType {
@@ -106,7 +109,7 @@ constexpr uint8_t get_fixed_header_flags(const PacketType_impl type) {
 }
 
 template <typename T>
-concept bool MQTTPacket = requires(T x) { x.packet_type; };
+concept_ MQTTPacket = requires(T x) { x.packet_type; };
 
 struct FixedHeader {
     union {

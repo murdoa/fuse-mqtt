@@ -6,6 +6,8 @@
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/io_context.hpp>
 
+#include "concept_.hpp"
+
 namespace fusemqtt {
 
 BETTER_ENUM(SocketConnectStage, 
@@ -19,18 +21,18 @@ BETTER_ENUM(SocketConnectStage,
 
 namespace detail {
     template< class T, class U >
-    concept bool SameHelper = std::is_same<T, U>::value;
+    concept_ SameHelper = std::is_same<T, U>::value;
 }
  
 template< class T, class U >
-concept bool same_as = detail::SameHelper<T, U> && detail::SameHelper<U, T>;
+concept_ same_as = detail::SameHelper<T, U> && detail::SameHelper<U, T>;
 
 void CallbackSigConnect(const boost::system::error_code& err, const SocketConnectStage stage) { (void)err; (void)stage; }
 void CallbackSigRead(const boost::system::error_code& err, std::size_t bytes_read) { (void)err; (void)bytes_read;}
 void CallbackSigWrite(const boost::system::error_code& err, std::size_t bytes_transferred) { (void)err; (void)bytes_transferred;}
 
 template <typename T>
-concept bool SocketWrapper = requires(T x) {
+concept_ SocketWrapper = requires(T x) {
     typename T::executor_type;
     { x.create() } -> same_as<bool>;
     { x.close() } -> same_as<void>;
@@ -41,7 +43,7 @@ concept bool SocketWrapper = requires(T x) {
 };
 
 template<typename T>
-concept bool SocketConnectCallback = requires (T x) {
+concept_ SocketConnectCallback = requires (T x) {
     { x(boost::system::error_code{}, SocketConnectStage{}) };
 };
 

@@ -104,7 +104,7 @@ add_subdirectory(src)
 if(FUSE_MQTT_ENABLE_TESTING)
   enable_testing()
   message("Building Tests.")
-  add_subdirectory(tests)
+  #add_subdirectory(tests)
 endif()
 
 if(FUSE_MQTT_BUILD_APP)

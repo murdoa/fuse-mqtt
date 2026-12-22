@@ -10,6 +10,7 @@
 
 namespace fusemqtt {
 
+namespace packets {
 struct PUBLISH_BASE {
     constexpr static PacketType_impl packet_type = PacketType_impl::PUBLISH;
 
@@ -57,6 +58,8 @@ struct PUBLISH_QOS_2 : public PUBLISH_BASE {
         : PUBLISH_BASE { false, QoS_t::QoS2, false, topicName_, packet_id, std::move(payload_) } {
     }
 };
+
+}
 
 }
 
