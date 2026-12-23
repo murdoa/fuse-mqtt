@@ -48,7 +48,50 @@ public:
         std::uint64_t acked = 0;
         std::uint64_t unknown_acks = 0;
         std::uint64_t resent = 0;
+        std::uint64_t dropped_by_limits = 0; // the broker's limits forbid sending them (MQTT 5)
     };
+
+    // What the broker allows to be sent (MQTT 5 CONNACK; no limits in 3.1.1).
+    struct SendLimits {
+        std::size_t max_qos1_inflight = static_cast<std::size_t>(-1); // Receive Maximum
+        std::size_t max_packet_size = static_cast<std::size_t>(-1);   // Maximum Packet Size
+        std::uint8_t max_qos = 2;                                      // Maximum QoS
+        bool retain = true;                                            // Retain Available
+    };
+
+    // MQTT 5 reason code a message cannot be sent with under `l`, or 0.
+    std::uint8_t violation(Index i, const SendLimits& l) const {
+        const Meta& m = meta_[i];
+        if (m.len > l.max_packet_size)
+            return 0x95; // packet too large
+        if (m.qos > l.max_qos)
+            return 0x9B; // QoS not supported
+        if (!l.retain && (storage_[std::size_t { i } * slot_size_] & 0x01u) != 0)
+            return 0x9A; // retain not supported
+        return 0;
+    }
+
+    // The oldest pending message, if it cannot be sent under `l`: its reason
+    // code (else 0) and its topic.
+    std::uint8_t pending_head_violation(const SendLimits& l, std::string_view& topic_name) const {
+        if (pending_.head == npos)
+            return 0;
+        const auto v = violation(pending_.head, l);
+        if (v)
+            topic_name = topic(pending_.head);
+        return v;
+    }
+
+    // Drop the oldest pending message (one pending_head_violation named).
+    void drop_pending_head(PacketIds& ids) {
+        if (pending_.head == npos)
+            return;
+        drop(pending_, pending_.head, ids);
+        ++counters_.dropped_by_limits;
+    }
+
+    // QoS 1 messages being written or awaiting PUBACK.
+    std::size_t qos1_inflight() const { return qos1_inflight_; }
 
     OutboundQueue(std::size_t slots, std::size_t slot_size)
         : slot_count_ { static_cast<Index>(slots) }
@@ -119,12 +162,22 @@ public:
 
     // Move up to `max` pending messages (at most `max_bytes` in total, but
     // always at least one) to inflight/Writing. Writes their indexes to `out`.
+    // Stops, in order, at a QoS 1 message that would exceed
+    // limits.max_qos1_inflight and at one that violates the other limits
+    // (which the caller drops: see pending_head_violation).
     std::size_t take_for_write(Index* out, std::size_t max, std::size_t max_bytes) {
+        return take_for_write(out, max, max_bytes, SendLimits {});
+    }
+    std::size_t take_for_write(Index* out, std::size_t max, std::size_t max_bytes, const SendLimits& limits) {
         std::size_t n = 0;
         std::size_t bytes = 0;
         while (n < max && pending_.head != npos) {
             const Index i = pending_.head;
             if (n > 0 && bytes + meta_[i].len > max_bytes)
+                break;
+            if (meta_[i].qos > 0 && qos1_inflight_ >= limits.max_qos1_inflight)
+                break;
+            if (violation(i, limits) != 0)
                 break;
             unlink(pending_, i);
             push_back(inflight_, i);
@@ -218,21 +271,25 @@ public:
     std::string_view topic_of(std::uint16_t packet_id) const {
         for (Index i = inflight_.head; i != npos; i = meta_[i].next) {
             const Meta& m = meta_[i];
-            if (m.qos == 0 || m.packet_id != packet_id)
-                continue;
-            const auto e = encoded(i);
-            std::size_t pos = 1;
-            while (pos < e.size() && (e[pos] & 0x80u) != 0) // remaining length
-                ++pos;
-            ++pos;
-            if (pos + 2 > e.size())
-                return {};
-            const std::size_t len = static_cast<std::size_t>((e[pos] << 8) | e[pos + 1]);
-            if (pos + 2 + len > e.size())
-                return {};
-            return { reinterpret_cast<const char*>(e.data() + pos + 2), len };
+            if (m.qos != 0 && m.packet_id == packet_id)
+                return topic(i);
         }
         return {};
+    }
+
+    // Topic of the message in slot i, read from its encoded PUBLISH.
+    std::string_view topic(Index i) const {
+        const auto e = encoded(i);
+        std::size_t pos = 1;
+        while (pos < e.size() && (e[pos] & 0x80u) != 0) // remaining length
+            ++pos;
+        ++pos;
+        if (pos + 2 > e.size())
+            return {};
+        const std::size_t len = static_cast<std::size_t>((e[pos] << 8) | e[pos + 1]);
+        if (pos + 2 + len > e.size())
+            return {};
+        return { reinterpret_cast<const char*>(e.data() + pos + 2), len };
     }
 
 private:
@@ -288,6 +345,8 @@ private:
     }
 
     void push_back(List& l, Index i) {
+        if (&l == &inflight_ && meta_[i].qos > 0)
+            ++qos1_inflight_;
         meta_[i].prev = l.tail;
         meta_[i].next = npos;
         if (l.tail != npos)
@@ -309,6 +368,8 @@ private:
 
     void unlink(List& l, Index i) {
         Meta& m = meta_[i];
+        if (&l == &inflight_ && m.qos > 0)
+            --qos1_inflight_;
         if (m.prev != npos)
             meta_[m.prev].next = m.next;
         else
@@ -328,6 +389,7 @@ private:
     std::size_t used_ = 0;
     List pending_;
     List inflight_;
+    std::size_t qos1_inflight_ = 0;
     Counters counters_;
     ReleaseHook hook_ = nullptr;
     void* hook_context_ = nullptr;

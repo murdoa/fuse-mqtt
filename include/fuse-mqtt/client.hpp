@@ -94,6 +94,12 @@ struct ClientOptions {
     // MQTT 5: seconds the broker keeps the session after a disconnect
     // (0xFFFFFFFF: never expires). Unset: 0 with clean_session, else never.
     std::optional<std::uint32_t> session_expiry_interval;
+    // MQTT 5: most QoS 1 messages the broker may send before we acknowledge
+    // them (Receive Maximum). Unset: not sent, so 65,535. A broker that
+    // exceeds it is disconnected (0x93). The client also sends Maximum
+    // Packet Size = receive_buffer_size, so the broker drops larger messages
+    // instead of sending them.
+    std::optional<std::uint16_t> receive_maximum;
 
     // Memory bounds
     std::size_t outbound_slots = 256;
@@ -121,11 +127,13 @@ enum class PublishResult {
     Queued,
     QueuedDroppedOldest, // queued; the oldest message was dropped to make room
     Rejected,            // queue full and the policy is RejectNew
-    TooLarge,            // encoded message exceeds outbound_slot_size
+    TooLarge,            // encoded message exceeds outbound_slot_size (or the broker's Maximum Packet Size)
     InvalidTopic,
     InvalidQoS,
     Stopped,
     WouldDeadlock, // Block policy on the io_context thread with a full queue
+    QoSNotSupported,    // MQTT 5: above the broker's Maximum QoS
+    RetainNotSupported, // MQTT 5: the broker does not allow retained messages
 };
 
 inline bool queued(PublishResult r) {
@@ -180,6 +188,7 @@ struct ClientStats {
     std::uint64_t connection_losses = 0;
     // MQTT 5 (zero in 3.1.1)
     std::uint64_t publish_refused = 0;      // PUBACKs with an error reason code (those messages were not accepted)
+    std::uint64_t dropped_by_limits = 0;    // queued messages the broker's limits forbid sending (too large, QoS, retain)
     std::uint8_t last_publish_refusal = 0;  // its reason code
     std::uint64_t broker_disconnects = 0;   // DISCONNECTs received from the broker
     std::uint8_t last_disconnect_reason = 0;
@@ -208,8 +217,11 @@ struct ClientCallbacks {
     // such subscription).
     std::function<void(std::string_view filter, std::uint8_t reason_code)> on_unsubscribe_result;
     // MQTT 5: the broker acknowledged a QoS 1 message with an error reason
-    // code (e.g. 0x87 not authorized, 0x97 quota exceeded). The message is
-    // not retried. `topic` is a view valid during the call.
+    // code (e.g. 0x87 not authorized, 0x97 quota exceeded), or a queued
+    // message was dropped unsent because the broker's CONNACK forbids it
+    // (0x95 packet too large, 0x9B QoS not supported, 0x9A retain not
+    // supported). The message is not retried. `topic` is a view valid during
+    // the call.
     std::function<void(std::string_view topic, std::uint8_t reason_code)> on_publish_refused;
 };
 
@@ -317,6 +329,15 @@ public:
             std::unique_lock lock { mutex_ };
             if (stopped_)
                 return PublishResult::Stopped;
+            // The limits of the broker last connected to (none in 3.1.1).
+            if (server_.maximum_packet_size != 0 && size > server_.maximum_packet_size) {
+                too_large_.fetch_add(1, std::memory_order_relaxed);
+                return PublishResult::TooLarge;
+            }
+            if (qos > server_.maximum_qos)
+                return PublishResult::QoSNotSupported;
+            if (retain && !server_.retain_available)
+                return PublishResult::RetainNotSupported;
             // With a spool: write-ahead sends everything through it; overflow
             // uses it once memory is full, and keeps using it while it holds
             // anything, so messages stay in order.
@@ -437,6 +458,7 @@ public:
         {
             std::lock_guard lock { mutex_ };
             s.publish_refused = publish_refused_;
+            s.dropped_by_limits = queue_.counters().dropped_by_limits;
             s.last_publish_refusal = last_publish_refusal_;
             s.broker_disconnects = broker_disconnects_;
             s.last_disconnect_reason = last_disconnect_reason_;
@@ -488,6 +510,12 @@ private:
         c.keep_alive = opts_.keep_alive_seconds;
         c.properties.session_expiry
             = opts_.session_expiry_interval.value_or(opts_.clean_session ? 0u : 0xFFFF'FFFFu);
+        if (opts_.receive_maximum) {
+            if (*opts_.receive_maximum == 0)
+                throw std::invalid_argument("receive_maximum must be at least 1");
+            c.properties.receive_maximum = *opts_.receive_maximum;
+        }
+        c.properties.maximum_packet_size = static_cast<std::uint32_t>(std::min<std::size_t>(rx_cap_, 0xFFFF'FFFFu));
         if (opts_.will) {
             const auto& w = *opts_.will;
             codec::v5::Will will;
@@ -694,6 +722,7 @@ private:
         rx_len_ = 0;
         skip_remaining_ = 0;
         acks_count_ = 0;
+        acks_writing_ = 0;
         ping_outstanding_ = false;
         last_rx_ = last_tx_ = clock::now();
         start_read();
@@ -785,6 +814,7 @@ private:
         }
         space_cv_.notify_all();
         acks_count_ = 0;
+        acks_writing_ = 0;
         ping_outstanding_ = false;
         disconnect_wanted_ = false;
         if (was_connected)
@@ -847,6 +877,45 @@ private:
 
     // ---- writing (io thread) ----------------------------------------------
 
+    // What the broker allows (MQTT 5 CONNACK); no limits in 3.1.1.
+    OutboundQueue::SendLimits send_limits_locked() const {
+        OutboundQueue::SendLimits l;
+        l.max_qos1_inflight = server_.receive_maximum;
+        if (server_.maximum_packet_size != 0)
+            l.max_packet_size = server_.maximum_packet_size;
+        l.max_qos = server_.maximum_qos;
+        l.retain = server_.retain_available;
+        return l;
+    }
+
+    // Drop queued messages the broker's limits forbid (queued before they
+    // were known), reporting each through on_publish_refused.
+    void drop_forbidden() {
+        for (;;) {
+            std::array<char, 256> topic_copy;
+            std::size_t topic_len = 0;
+            std::uint8_t reason = 0;
+            bool drained = false;
+            {
+                std::lock_guard lock { mutex_ };
+                std::string_view t;
+                reason = queue_.pending_head_violation(send_limits_locked(), t);
+                if (reason == 0)
+                    return;
+                topic_len = std::min(t.size(), topic_copy.size());
+                if (topic_len > 0)
+                    std::memcpy(topic_copy.data(), t.data(), topic_len);
+                queue_.drop_pending_head(ids_);
+                after_release_locked(drained);
+            }
+            space_cv_.notify_all();
+            if (drained)
+                drained_cv_.notify_all();
+            if (cb_.on_publish_refused)
+                cb_.on_publish_refused({ topic_copy.data(), topic_len }, reason);
+        }
+    }
+
     void pump_write() {
         if (write_in_progress_)
             return;
@@ -873,10 +942,12 @@ private:
             }
             for (std::size_t k = 0; k < acks_count_; ++k)
                 ctrl_len += codec::encode_puback({ ctrl_.get() + ctrl_len, codec::puback_size }, acks_[k]);
+            acks_writing_ = acks_count_;
             acks_count_ = 0;
             if (ctrl_len)
                 bufs_[nbufs++] = boost::asio::const_buffer { ctrl_.get(), ctrl_len };
 
+            drop_forbidden();
             std::lock_guard lock { mutex_ };
             // One SUBSCRIBE or UNSUBSCRIBE per write.
             const auto si = subs_.next_to_send();
@@ -899,7 +970,7 @@ private:
                     batch_has_sub_ = true;
                 }
             }
-            batch_n_ = queue_.take_for_write(batch_items_.get(), batch_cap_, opts_.max_write_batch_bytes);
+            batch_n_ = queue_.take_for_write(batch_items_.get(), batch_cap_, opts_.max_write_batch_bytes, send_limits_locked());
             for (std::size_t k = 0; k < batch_n_; ++k) {
                 const auto data = queue_.encoded(batch_items_[k]);
                 bufs_[nbufs++] = boost::asio::const_buffer { data.data(), data.size() };
@@ -924,6 +995,7 @@ private:
 
     void on_write_done(const boost::system::error_code& ec) {
         write_in_progress_ = false;
+        acks_writing_ = 0;
         if (write_gen_ != generation_) {
             // Completion for a connection that has since been closed.
             if (connect_write_wanted_) {
@@ -1163,6 +1235,11 @@ private:
                 connection_lost(make_error_code(errc::protocol_error));
                 return;
             }
+            // QoS 1 messages not yet acknowledged, beyond what we allowed.
+            if (p->qos == 1 && opts_.receive_maximum && acks_count_ + acks_writing_ >= *opts_.receive_maximum) {
+                connection_lost(reason_error(codec::v5::reason::receive_maximum_exceeded, errc::protocol_error));
+                return;
+            }
             deliver(p->topic, p->payload, p->qos, p->retain, p->dup, p->packet_id);
             break;
         }
@@ -1256,6 +1333,7 @@ private:
             wake(); // messages moved in from the spool need writing
         if (refused && cb_.on_publish_refused)
             cb_.on_publish_refused({ topic_copy.data(), topic_len }, reason_code);
+        pump_write(); // a message held back by Receive Maximum may now go
     }
 
     void on_suback(std::uint16_t packet_id, std::uint8_t reason_code) {
@@ -1355,6 +1433,7 @@ private:
     std::unique_ptr<std::uint16_t[]> acks_;
     std::size_t acks_cap_;
     std::size_t acks_count_ = 0;
+    std::size_t acks_writing_ = 0; // PUBACKs in the write in progress
 
     std::unique_ptr<std::uint8_t[]> ctrl_;
     std::size_t sub_buf_size_;

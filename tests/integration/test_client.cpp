@@ -397,7 +397,9 @@ TEST_CASE("oversized incoming messages are skipped without disconnecting", "[int
     REQUIRE(c->wait_until_drained(5s));
     std::this_thread::sleep_for(300ms);
     const auto s = c->stats();
-    REQUIRE(s.skipped_oversize == 6);
+    // MQTT 5 tells the broker the largest packet we take (Maximum Packet
+    // Size), so the broker drops them; 3.1.1 can only skip them on arrival.
+    REQUIRE(s.skipped_oversize == (o.protocol == Protocol::V5 ? 0u : 6u));
     REQUIRE(s.connection_losses == 0);
     REQUIRE(s.connects == 1);
     stop_client(c);

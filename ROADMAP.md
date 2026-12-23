@@ -214,8 +214,20 @@ plain filters (`$share/...`) without special handling.
       the bytes of CONNECT, SUBSCRIBE and PUBLISH). The client fuzzer runs
       both versions; it found an undefined `memcpy` from a NULL topic for a
       refused PUBACK with an unknown packet id (fixed, input kept).
-- [ ] **V3 Flow control and sizes:** Receive Maximum both ways; Maximum
+- [x] **V3 Flow control and sizes:** Receive Maximum both ways; Maximum
       Packet Size both ways; Maximum QoS and Retain Available enforced.
+      Done 2026-12-22. The queue counts QoS 1 messages in flight and stops
+      at the broker's Receive Maximum (order kept: later QoS 0 messages
+      wait too). Messages the CONNACK forbids (too large, QoS, retain) are
+      refused by `publish()` once the limits are known
+      (`TooLarge`, `QoSNotSupported`, `RetainNotSupported`); ones queued
+      before are dropped unsent and reported through `on_publish_refused`
+      with the reason (0x95, 0x9B, 0x9A) and `stats().dropped_by_limits`.
+      The client sends Maximum Packet Size = `receive_buffer_size` and,
+      if set, `receive_maximum`; a broker exceeding it is disconnected
+      (0x93). Tests: queue unit tests; scripted-broker tests for each
+      limit; 2000 QoS 1 messages round trip through mosquitto with
+      `max_inflight_messages 3`.
 - [ ] **V4 Properties and aliases:** publish options and received message
       properties; Session and Message Expiry; topic aliases both ways.
 - [ ] **V5 Hardening:** client fuzzer over MQTT 5; zero-allocation tests (TCP,

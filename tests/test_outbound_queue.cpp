@@ -186,3 +186,69 @@ TEST_CASE("packet ids skip ids in use and wrap", "[queue]") {
     REQUIRE(ids.acquire() == 1); // wrapped, 2 is still in use
     REQUIRE(ids.acquire() == 0); // exhausted
 }
+
+TEST_CASE("send limits: QoS 1 messages in flight stop at Receive Maximum, in order", "[queue][limits]") {
+    Fixture f { 8 };
+    const auto a = f.add("a", 1);
+    const auto b = f.add("b", 1);
+    f.add("c", 1);
+    f.add("z", 0); // behind c, so it waits for c
+    OutboundQueue::SendLimits l;
+    l.max_qos1_inflight = 2;
+    std::vector<Index> buf(8);
+    auto n = f.q.take_for_write(buf.data(), buf.size(), 1 << 20, l);
+    REQUIRE(n == 2);
+    REQUIRE(f.q.qos1_inflight() == 2);
+    f.q.write_done(buf.data(), n, f.ids);
+    REQUIRE(f.q.take_for_write(buf.data(), buf.size(), 1 << 20, l) == 0);
+    REQUIRE(f.q.ack(a, f.ids));
+    REQUIRE(f.q.qos1_inflight() == 1);
+    n = f.q.take_for_write(buf.data(), buf.size(), 1 << 20, l);
+    REQUIRE(n == 2); // c, then the QoS 0 message
+    REQUIRE(f.payload(buf[0]) == "c");
+    REQUIRE(f.payload(buf[1]) == "z");
+    f.q.write_done(buf.data(), n, f.ids);
+    REQUIRE(f.q.qos1_inflight() == 2);
+    // A lost connection puts them back as pending: no longer in flight.
+    f.q.connection_lost(f.ids);
+    REQUIRE(f.q.qos1_inflight() == 0);
+    (void)b;
+}
+
+TEST_CASE("send limits: messages the broker forbids are named and dropped, never written", "[queue][limits]") {
+    Fixture f { 8 };
+    PacketIds& ids = f.ids;
+    Index i {};
+    REQUIRE(f.q.reserve(false, ids, i) == OutboundQueue::Reserve::Ok);
+    const std::string big(40, 'x');
+    auto n = codec::encode_publish(f.q.slot_data(i), "big", { reinterpret_cast<const std::uint8_t*>(big.data()), big.size() }, 0, false, false, 0);
+    f.q.commit(i, n, 0, 0);
+    REQUIRE(f.q.reserve(false, ids, i) == OutboundQueue::Reserve::Ok);
+    n = codec::encode_publish(f.q.slot_data(i), "ret", {}, 0, true, false, 0);
+    f.q.commit(i, n, 0, 0);
+    f.add("q1", 1);
+    f.add("ok", 0);
+
+    OutboundQueue::SendLimits l;
+    l.max_packet_size = 30;
+    l.max_qos = 0;
+    l.retain = false;
+    std::vector<Index> buf(8);
+    std::vector<std::pair<std::string, int>> dropped;
+    for (;;) {
+        REQUIRE(f.q.take_for_write(buf.data(), buf.size(), 1 << 20, l) == 0); // a forbidden one is first
+        std::string_view t;
+        const auto v = f.q.pending_head_violation(l, t);
+        if (!v)
+            break;
+        dropped.emplace_back(t, v);
+        f.q.drop_pending_head(ids);
+        if (dropped.size() == 3)
+            break;
+    }
+    REQUIRE(dropped == std::vector<std::pair<std::string, int>> { { "big", 0x95 }, { "ret", 0x9A }, { "t", 0x9B } });
+    REQUIRE(f.q.counters().dropped_by_limits == 3);
+    REQUIRE(ids.in_use_count() == 0); // the QoS 1 message's packet id was released
+    REQUIRE(f.q.take_for_write(buf.data(), buf.size(), 1 << 20, l) == 1);
+    REQUIRE(f.payload(buf[0]) == "ok");
+}

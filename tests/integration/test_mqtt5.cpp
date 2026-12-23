@@ -371,3 +371,186 @@ TEST_CASE("MQTT 5: the client sends version 5 CONNECT, SUBSCRIBE and PUBLISH", "
     }
     stop_client(c);
 }
+
+// ---- V3: flow control and sizes --------------------------------------------
+
+namespace {
+
+// A v5 CONNACK with these properties.
+Bytes connack_v5(const Bytes& props) {
+    Bytes body { 0, 0, static_cast<std::uint8_t>(props.size()) };
+    body.insert(body.end(), props.begin(), props.end());
+    return ScriptBroker::packet(0x20, body);
+}
+
+// Packet ids of the QoS 1 PUBLISH packets received so far, in order.
+std::vector<std::uint16_t> qos1_publish_ids(const ScriptBroker& sb) {
+    std::vector<std::uint16_t> ids;
+    for (const auto& p : sb.received())
+        if (p.type == codec::PacketType::PUBLISH && ((p.flags >> 1) & 3) == 1) {
+            const std::size_t tlen = static_cast<std::size_t>((p.body[0] << 8) | p.body[1]);
+            ids.push_back(ScriptBroker::id_at(p.body, 2 + tlen));
+        }
+    return ids;
+}
+
+struct Refusals {
+    std::mutex m;
+    std::vector<std::pair<std::string, int>> v;
+    void add(std::string_view t, std::uint8_t rc) {
+        std::lock_guard l { m };
+        v.emplace_back(t, rc);
+    }
+    std::vector<std::pair<std::string, int>> get() {
+        std::lock_guard l { m };
+        return v;
+    }
+};
+
+} // namespace
+
+TEST_CASE("MQTT 5: no more QoS 1 messages in flight than the broker's Receive Maximum", "[integration][mqtt5][flow]") {
+    REQUIRE_V5();
+    ScriptBroker sb { [](const ScriptBroker::Packet& p) -> ScriptBroker::Reply {
+        if (p.type == codec::PacketType::CONNECT)
+            return { connack_v5({ 0x21, 0, 2 }) }; // Receive Maximum 2; PUBACKs are sent by the test
+        return {};
+    } };
+    IoThread t;
+    std::atomic<bool> connected { false };
+    ClientCallbacks cb;
+    cb.on_connect = [&](bool) { connected = true; };
+    auto c = TcpClient::create(t.io, local_options(sb.port_str(), "rm"), cb);
+    c->start();
+    REQUIRE(wait_for([&] { return connected.load(); }));
+    REQUIRE(c->stats().server_receive_maximum == 2);
+    for (int k = 0; k < 5; ++k)
+        REQUIRE(c->publish("t", "m", 1) == PublishResult::Queued);
+    REQUIRE(c->publish("t", "zero", 0) == PublishResult::Queued); // after them, so it waits too: order is kept
+
+    std::size_t acked = 0;
+    while (acked < 5) {
+        REQUIRE(wait_for([&] { return qos1_publish_ids(sb).size() >= std::min<std::size_t>(acked + 2, 5); }));
+        std::this_thread::sleep_for(100ms); // nothing more may arrive meanwhile
+        const auto ids = qos1_publish_ids(sb);
+        REQUIRE(ids.size() == std::min<std::size_t>(acked + 2, 5));
+        const auto id = ids[acked++];
+        sb.send(ScriptBroker::packet(0x40, { static_cast<std::uint8_t>(id >> 8), static_cast<std::uint8_t>(id & 0xFF) }));
+    }
+    REQUIRE(c->wait_until_drained(5s));
+    stop_client(c);
+}
+
+TEST_CASE("MQTT 5: the broker's Maximum Packet Size, Maximum QoS and Retain Available are obeyed", "[integration][mqtt5][flow]") {
+    REQUIRE_V5();
+    ScriptBroker sb { [](const ScriptBroker::Packet& p) -> ScriptBroker::Reply {
+        using T = codec::PacketType;
+        if (p.type == T::CONNECT) // Maximum QoS 0, Retain Available 0, Maximum Packet Size 40
+            return { connack_v5({ 0x24, 0, 0x25, 0, 0x27, 0, 0, 0, 40 }) };
+        return {};
+    } };
+    IoThread t;
+    std::atomic<bool> connected { false };
+    Refusals refused;
+    ClientCallbacks cb;
+    cb.on_connect = [&](bool) { connected = true; };
+    cb.on_publish_refused = [&](std::string_view topic_name, std::uint8_t rc) { refused.add(topic_name, rc); };
+    auto c = TcpClient::create(t.io, local_options(sb.port_str(), "limits"), cb);
+
+    // Queued before the limits are known: dropped unsent, and reported.
+    REQUIRE(c->publish("big", std::string(100, 'x'), 0) == PublishResult::Queued);
+    REQUIRE(c->publish("qos1", "x", 1) == PublishResult::Queued);
+    REQUIRE(c->publish("retained", "x", 0, true) == PublishResult::Queued);
+    REQUIRE(c->publish("ok", "x", 0) == PublishResult::Queued);
+    c->start();
+    REQUIRE(wait_for([&] { return refused.get().size() == 3; }));
+    REQUIRE(refused.get() == std::vector<std::pair<std::string, int>> { { "big", 0x95 }, { "qos1", 0x9B }, { "retained", 0x9A } });
+    REQUIRE(connected.load());
+    REQUIRE(c->stats().dropped_by_limits == 3);
+
+    // Once known, publish() refuses them straight away.
+    REQUIRE(c->publish("big", std::string(100, 'x'), 0) == PublishResult::TooLarge);
+    REQUIRE(c->publish("qos1", "x", 1) == PublishResult::QoSNotSupported);
+    REQUIRE(c->publish("retained", "x", 0, true) == PublishResult::RetainNotSupported);
+    REQUIRE(c->publish("ok2", "x", 0) == PublishResult::Queued);
+    REQUIRE(c->wait_until_drained(5s));
+
+    // Only the allowed messages reached the broker.
+    const auto topics = [&] {
+        std::vector<std::string> v;
+        for (const auto& p : sb.received())
+            if (p.type == codec::PacketType::PUBLISH)
+                v.emplace_back(reinterpret_cast<const char*>(p.body.data() + 2), static_cast<std::size_t>((p.body[0] << 8) | p.body[1]));
+        return v;
+    };
+    REQUIRE(wait_for([&] { return topics().size() >= 2; }));
+    std::this_thread::sleep_for(100ms);
+    REQUIRE(topics() == std::vector<std::string> { "ok", "ok2" });
+    stop_client(c);
+}
+
+TEST_CASE("MQTT 5: our Receive Maximum and Maximum Packet Size are sent, and a broker over the limit is dropped",
+    "[integration][mqtt5][flow]") {
+    REQUIRE_V5();
+    const auto pub = [](std::uint8_t id) { return ScriptBroker::packet(0x32, { 0, 1, 't', 0, id, 0, 'x' }); };
+    ScriptBroker sb { [&](const ScriptBroker::Packet& p) -> ScriptBroker::Reply {
+        if (p.type == codec::PacketType::CONNECT) // then three QoS 1 messages at once
+            return { ScriptBroker::cat({ connack_ok(), pub(1), pub(2), pub(3) }) };
+        return {};
+    } };
+    IoThread t;
+    ErrorLog errors;
+    std::atomic<int> messages { 0 };
+    ClientCallbacks cb;
+    cb.on_message = [&](const Message&) { ++messages; };
+    cb.on_connection_lost = [&](const boost::system::error_code& ec) { errors.add(ec); };
+    auto o = local_options(sb.port_str(), "ours");
+    o.receive_maximum = 2;
+    o.receive_buffer_size = 1000;
+    auto c = TcpClient::create(t.io, o, cb);
+    c->start();
+    REQUIRE(wait_for([&] { return errors.count.load() > 0; }));
+    REQUIRE(errors.get() == boost::system::error_code { 0x93, reason_category() }); // receive maximum exceeded
+    REQUIRE(messages.load() == 2);
+    stop_client(c);
+
+    const auto conn = sb.received().at(0);
+    std::size_t pos = 10;
+    const auto props = codec::v5::read_properties(conn.body, pos, codec::v5::Context::connect);
+    REQUIRE(props);
+    REQUIRE(props->find(codec::v5::PropertyId::receive_maximum)->integer == 2);
+    REQUIRE(props->find(codec::v5::PropertyId::maximum_packet_size)->integer == 1000);
+}
+
+TEST_CASE("MQTT 5: QoS 1 through a broker with a small Receive Maximum, nothing lost", "[integration][mqtt5][flow]") {
+    REQUIRE_BROKER();
+    REQUIRE_V5();
+    Broker::Options bo;
+    bo.extra_config = "max_inflight_messages 3\n";
+    Broker broker { bo };
+    IoThread t;
+    std::atomic<bool> connected { false };
+    std::atomic<int> got { 0 };
+    std::atomic<int> subacks { 0 };
+    ClientCallbacks cb;
+    cb.on_connect = [&](bool) { connected = true; };
+    cb.on_suback = [&](std::uint64_t, std::string_view, bool) { ++subacks; };
+    cb.on_message = [&](const Message&) { ++got; };
+    auto o = local_options(broker.port_str(), "rm-real");
+    o.receive_maximum = 4;
+    o.overflow = OverflowPolicy::Block;
+    auto c = TcpClient::create(t.io, o, cb);
+    c->start();
+    REQUIRE(wait_for([&] { return connected.load(); }));
+    REQUIRE(c->stats().server_receive_maximum == 3);
+    c->subscribe("rm/#", 1);
+    REQUIRE(wait_for([&] { return subacks.load() == 1; }));
+    for (int k = 0; k < 2000; ++k)
+        REQUIRE(c->publish("rm/x", "payload", 1) == PublishResult::Queued); // Block: waits for room
+    REQUIRE(c->wait_until_drained(20s));
+    REQUIRE(wait_for([&] { return got.load() >= 2000; }, 20s));
+    const auto s = c->stats();
+    REQUIRE(s.connection_losses == 0);
+    REQUIRE(s.dropped_overflow == 0);
+    stop_client(c);
+}
