@@ -88,11 +88,12 @@
             cp -r ../fuzz/corpus corpus && chmod -R u+w corpus
             ./fuzz/fuzz_codec -seed=1 -runs=2000000 corpus/codec
             ./fuzz/fuzz_client -seed=1 -runs=100000 corpus/client
+            ./fuzz/fuzz_spool -seed=1 -runs=20000 corpus/spool
             runHook postCheck
           '';
           installPhase = ''
             mkdir -p $out/bin
-            cp fuzz/fuzz_codec fuzz/fuzz_client $out/bin/
+            cp fuzz/fuzz_codec fuzz/fuzz_client fuzz/fuzz_spool $out/bin/
           '';
         };
       in {

@@ -113,6 +113,12 @@ Agreed 2026-12-21, in this order:
        to their starting level after every round.
 6. [x] aarch64: `nix build .#aarch64` cross-compiles and runs the whole test
        suite under qemu user-mode emulation (also a flake check on x86_64).
-7. [ ] Optional disk spool for overflow and persistence across restarts.
-       Off by default; when off, none of the guarantees above change.
+7. [x] Optional disk spool (`include/fuse-mqtt/spool.hpp`): a fixed-size
+       ring file in Overflow or WriteAhead mode, with CRC-checked records and
+       recovery that discards torn writes. Off by default; when on, memory
+       and allocation guarantees still hold (tested), and tests cover an
+       outage longer than memory, a client restart, a real process crash
+       (fork and `_exit`), and full-spool policies. Fuzzed with random file
+       damage. Found while testing: messages moved in from the spool after
+       a PUBACK were not written until the next keep-alive.
 

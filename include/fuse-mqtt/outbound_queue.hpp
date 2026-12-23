@@ -93,9 +93,18 @@ public:
 
     std::span<std::uint8_t> slot_data(Index i) { return { storage_.get() + std::size_t { i } * slot_size_, slot_size_ }; }
 
+    // Called with a message's tag whenever a slot committed with a non-zero
+    // tag is freed, for whatever reason (written, acknowledged, dropped).
+    using ReleaseHook = void (*)(void* context, std::uint64_t tag);
+    void set_release_hook(ReleaseHook hook, void* context) {
+        hook_ = hook;
+        hook_context_ = context;
+    }
+
     // Make a reserved slot holding an encoded PUBLISH of `len` bytes pending.
-    void commit(Index i, std::size_t len, std::uint8_t qos, std::uint16_t packet_id) {
+    void commit(Index i, std::size_t len, std::uint8_t qos, std::uint16_t packet_id, std::uint64_t tag = 0) {
         Meta& m = meta_[i];
+        m.tag = tag;
         m.len = static_cast<std::uint32_t>(len);
         m.qos = qos;
         m.packet_id = packet_id;
@@ -204,6 +213,7 @@ public:
 
 private:
     struct Meta {
+        std::uint64_t tag = 0;
         std::uint32_t len = 0;
         std::uint16_t packet_id = 0;
         std::uint8_t qos = 0;
@@ -244,10 +254,13 @@ private:
     }
 
     void free_slot(Index i) {
+        const std::uint64_t tag = meta_[i].tag;
         meta_[i] = Meta {};
         meta_[i].next = free_head_;
         free_head_ = i;
         --used_;
+        if (tag != 0 && hook_)
+            hook_(hook_context_, tag);
     }
 
     void push_back(List& l, Index i) {
@@ -292,6 +305,8 @@ private:
     List pending_;
     List inflight_;
     Counters counters_;
+    ReleaseHook hook_ = nullptr;
+    void* hook_context_ = nullptr;
 };
 
 } // namespace fusemqtt

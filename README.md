@@ -107,6 +107,43 @@ not grow.
 `stats()` counts drops, rejections, resends, skipped messages and connection
 losses.
 
+## Disk spool (optional)
+
+Off by default. When `options.spool.path` is set, the client also keeps
+messages in a fixed-size ring buffer in that file:
+
+```cpp
+options.spool.path = "/var/lib/sensor/mqtt.spool";
+options.spool.capacity_bytes = 64 << 20;                       // fixed; allocated on disk up front
+options.spool.mode = fusemqtt::SpoolOptions::Mode::WriteAhead; // or Overflow
+options.spool.sync = fusemqtt::SpoolOptions::Sync::Periodic;   // or None, EveryWrite
+```
+
+| Mode | What goes to disk | What survives a restart or crash |
+|---|---|---|
+| `Overflow` | Only messages that do not fit in memory; they move back as memory frees up | What had spilled to disk |
+| `WriteAhead` | Every message, until it is sent (QoS 0) or acknowledged (QoS 1) | Everything `publish` accepted |
+
+Messages found in the file when the client is created are sent once it
+connects. Some may be delivered twice after a crash (QoS 1 allows that).
+`sync` decides when data is flushed: `None` survives a crash of the process,
+`EveryWrite` a power cut too, and `Periodic` loses at most `sync_interval` of
+messages to a power cut.
+
+What changes when it is on:
+
+- Memory and the no-allocation guarantee are unchanged; the file's size is
+  fixed by `capacity_bytes`.
+- `publish` writes to the file, so it waits for the disk; with
+  `Sync::EveryWrite` it waits for each flush.
+- The overflow policy applies when the spool is full as well. In
+  `WriteAhead`, `DropOldest` cannot drop messages that are already being sent;
+  it rejects instead.
+- The file is in the host's byte order and cannot be moved between machines
+  of different architectures.
+
+`stats()` reports how much is spooled, recovered and dropped.
+
 ## Using it in a project
 
 The library is header-only. It needs a C++20 compiler, Boost 1.79 or later,

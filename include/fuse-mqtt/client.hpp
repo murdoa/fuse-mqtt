@@ -49,6 +49,7 @@
 #include "handler_memory.hpp"
 #include "outbound_queue.hpp"
 #include "packet_ids.hpp"
+#include "spool.hpp"
 #include "subscription_table.hpp"
 #include "topic.hpp"
 #include "transport.hpp"
@@ -85,6 +86,9 @@ struct ClientOptions {
     // Writes
     std::size_t max_write_batch = 32;          // messages per write
     std::size_t max_write_batch_bytes = 65536; // bytes per write (soft)
+
+    // Optional disk spool (see spool.hpp). Off unless spool.path is set.
+    SpoolOptions spool;
 
     // Timing
     std::chrono::milliseconds connect_timeout { 10'000 };
@@ -132,6 +136,15 @@ struct ClientStats {
     std::uint64_t acked = 0;
     std::uint64_t resent = 0;
     std::size_t packet_ids_in_use = 0; // outbound QoS 1 messages and subscription requests awaiting an ack
+    // disk spool (all zero without one)
+    std::uint64_t spool_stored = 0;     // messages in the spool file
+    std::uint64_t spool_unread = 0;     // of which not yet moved to memory
+    std::uint64_t spool_bytes_used = 0;
+    std::uint64_t spool_capacity_bytes = 0;
+    std::uint64_t spool_recovered = 0;  // found in the file at start-up
+    std::uint64_t spool_dropped = 0;    // dropped from a full spool by DropOldest
+    std::uint64_t spool_corrupt = 0;    // lost to a damaged record
+    std::uint64_t spool_io_errors = 0;  // failed writes (those messages were rejected)
     // inbound
     std::uint64_t received = 0;
     std::uint64_t skipped_oversize = 0;
@@ -184,6 +197,13 @@ public:
         , backoff_ { opts_.reconnect_delay_min } {
         if (opts_.client_id.empty() && !opts_.clean_session)
             throw std::invalid_argument("an empty client_id requires clean_session");
+        if (!opts_.spool.path.empty()) {
+            spool_ = std::make_unique<FileSpool>(opts_.spool, opts_.outbound_slot_size, opts_.outbound_slots);
+            if (spool_->mode() == SpoolOptions::Mode::WriteAhead)
+                queue_.set_release_hook(
+                    [](void* self, std::uint64_t seq) { static_cast<Client*>(self)->spool_->release(seq); }, this);
+            refill_locked(); // messages left from a previous run
+        }
         if (opts_.will && !topic::valid_name(opts_.will->topic))
             throw std::invalid_argument("invalid will topic");
         connect_fields_.client_id = opts_.client_id;
@@ -228,7 +248,7 @@ public:
     // acknowledged (QoS 1). Must not be called on the io_context thread.
     bool wait_until_drained(std::chrono::milliseconds timeout) {
         std::unique_lock lock { mutex_ };
-        return drained_cv_.wait_for(lock, timeout, [&] { return queue_.empty() || stopped_; }) && queue_.empty();
+        return drained_cv_.wait_for(lock, timeout, [&] { return drained_locked() || stopped_; }) && drained_locked();
     }
 
     // ---- publish ----------------------------------------------------------
@@ -249,6 +269,18 @@ public:
             std::unique_lock lock { mutex_ };
             if (stopped_)
                 return PublishResult::Stopped;
+            // With a spool: write-ahead sends everything through it; overflow
+            // uses it once memory is full, and keeps using it while it holds
+            // anything, so messages stay in order.
+            if (spool_ && (spool_->mode() == SpoolOptions::Mode::WriteAhead || spool_->has_unread() || queue_.full())) {
+                result = publish_to_spool(lock, topic_name, payload, qos, retain);
+                if (!queued(result))
+                    return result;
+                refill_locked();
+                lock.unlock();
+                wake();
+                return result;
+            }
             if (opts_.overflow == OverflowPolicy::Block && queue_.full()) {
                 if (io_.get_executor().running_in_this_thread())
                     return PublishResult::WouldDeadlock;
@@ -337,6 +369,17 @@ public:
             s.resent = c.resent;
             s.rejected = rejected_;
             s.packet_ids_in_use = ids_.in_use_count();
+            if (spool_) {
+                const auto& sc = spool_->counters();
+                s.spool_stored = spool_->stored();
+                s.spool_unread = spool_->unread();
+                s.spool_bytes_used = spool_->used_bytes();
+                s.spool_capacity_bytes = spool_->capacity();
+                s.spool_recovered = sc.recovered;
+                s.spool_dropped = sc.dropped;
+                s.spool_corrupt = sc.corrupt;
+                s.spool_io_errors = sc.io_errors;
+            }
         }
         s.too_large = too_large_.load();
         s.received = received_.load();
@@ -349,6 +392,101 @@ public:
 
 private:
     enum class State { Idle, Connecting, AwaitConnack, Connected, Backoff, Stopping, Stopped };
+
+    // ---- disk spool (mutex_ held) -------------------------------------------
+
+    bool drained_locked() const { return queue_.empty() && (!spool_ || spool_->empty()); }
+
+    PublishResult publish_to_spool(std::unique_lock<std::mutex>& lock, std::string_view topic_name,
+        std::span<const std::uint8_t> payload, std::uint8_t qos, bool retain) {
+        PublishResult result = PublishResult::Queued;
+        for (;;) {
+            switch (spool_->append(topic_name, payload, qos, retain)) {
+            case FileSpool::Append::Ok:
+                return result;
+            case FileSpool::Append::TooLarge:
+                too_large_.fetch_add(1, std::memory_order_relaxed);
+                return PublishResult::TooLarge;
+            case FileSpool::Append::IoError:
+                ++rejected_;
+                return PublishResult::Rejected;
+            case FileSpool::Append::Full:
+                break;
+            }
+            // The spool is full too: apply the overflow policy to it.
+            switch (opts_.overflow) {
+            case OverflowPolicy::DropOldest:
+                if (spool_->drop_oldest()) {
+                    result = PublishResult::QueuedDroppedOldest;
+                    continue;
+                }
+                ++rejected_; // write-ahead: the oldest are being sent and cannot be dropped
+                return PublishResult::Rejected;
+            case OverflowPolicy::RejectNew:
+                ++rejected_;
+                return PublishResult::Rejected;
+            case OverflowPolicy::Block:
+                if (io_.get_executor().running_in_this_thread())
+                    return PublishResult::WouldDeadlock;
+                space_cv_.wait(lock, [&] { return spool_->can_append(topic_name.size(), payload.size()) || stopped_; });
+                if (stopped_)
+                    return PublishResult::Stopped;
+                continue;
+            }
+        }
+    }
+
+    // Move spooled messages into free memory slots, oldest first. Returns
+    // whether any were moved (the caller must then make sure a write follows).
+    bool refill_locked() {
+        if (!spool_)
+            return false;
+        bool moved = false;
+        while (spool_->has_unread() && !queue_.full()) {
+            const auto r = spool_->read_next();
+            if (!r)
+                break;
+            OutboundQueue::Index slot {};
+            queue_.reserve(false, ids_, slot);
+            std::uint16_t packet_id = 0;
+            if (r->qos > 0 && (packet_id = ids_.acquire()) == 0) {
+                queue_.release(slot); // cannot happen: ids outnumber slots
+                spool_->release(r->seq);
+                break;
+            }
+            const auto n = codec::encode_publish(queue_.slot_data(slot), r->topic, r->payload, r->qos, r->retain, false, packet_id);
+            if (n == 0) { // cannot happen: appended messages fit a slot
+                if (packet_id)
+                    ids_.release(packet_id);
+                queue_.release(slot);
+                spool_->release(r->seq);
+                continue;
+            }
+            const bool write_ahead = spool_->mode() == SpoolOptions::Mode::WriteAhead;
+            queue_.commit(slot, n, r->qos, packet_id, write_ahead ? r->seq : 0);
+            moved = true;
+        }
+        if (moved && spool_->mode() == SpoolOptions::Mode::Overflow)
+            space_cv_.notify_all(); // reading back freed spool space
+        return moved;
+    }
+
+    // Called after the queue freed slots: refill from the spool, and report
+    // whether everything is delivered and whether there is new work to write.
+    bool after_release_locked(bool& drained) {
+        const bool refilled = refill_locked();
+        drained = drained_locked();
+        return refilled;
+    }
+
+    void sync_spool_if_due(clock::time_point now) {
+        if (!spool_ || opts_.spool.sync != SpoolOptions::Sync::Periodic || now - last_spool_sync_ < opts_.spool.sync_interval)
+            return;
+        last_spool_sync_ = now;
+        std::lock_guard lock { mutex_ };
+        if (spool_->dirty())
+            spool_->sync();
+    }
 
     template <typename Handler>
     auto bind(HandlerSlot& slot, Handler&& h) {
@@ -481,6 +619,7 @@ private:
             std::lock_guard lock { mutex_ };
             queue_.connection_lost(ids_);
             subs_.connection_lost(ids_);
+            refill_locked(); // QoS 0 messages lost mid-write freed their slots
         }
         space_cv_.notify_all();
         acks_count_ = 0;
@@ -513,6 +652,7 @@ private:
 
     void on_tick() {
         const auto now = clock::now();
+        sync_spool_if_due(now);
         switch (state_) {
         case State::Backoff:
             if (now >= reconnect_at_)
@@ -633,7 +773,7 @@ private:
             {
                 std::lock_guard lock { mutex_ };
                 queue_.write_done(batch_items_.get(), batch_n_, ids_);
-                drained = queue_.empty();
+                after_release_locked(drained);
             }
             batch_n_ = 0;
             space_cv_.notify_all();
@@ -812,14 +952,17 @@ private:
                 return;
             }
             bool drained = false;
+            bool refilled = false;
             {
                 std::lock_guard lock { mutex_ };
                 queue_.ack(*id, ids_);
-                drained = queue_.empty();
+                refilled = after_release_locked(drained);
             }
             space_cv_.notify_all();
             if (drained)
                 drained_cv_.notify_all();
+            if (refilled)
+                wake(); // messages moved in from the spool need writing
             break;
         }
         case PacketType::SUBACK: {
@@ -881,6 +1024,8 @@ private:
     OutboundQueue queue_;
     SubscriptionTable subs_;
     PacketIds ids_;
+    std::unique_ptr<FileSpool> spool_;
+    clock::time_point last_spool_sync_ {};
     bool stopped_ = false;
     std::uint64_t rejected_ = 0;
 
