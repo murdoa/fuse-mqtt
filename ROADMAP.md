@@ -280,11 +280,11 @@ plain filters (`$share/...`) without special handling.
         without the pool); Boost.MQTT5 makes 13–26 per message.
       - README documents MQTT 5.
 
-## Boost.Fusion codec (branch `fusion`)
+## Boost.Fusion codec (merged 2026-12-22)
 
 The project began with a Boost.Fusion serializer (2022) that the 1.0 rebuild
 replaced with hand-written span codecs, because its packet structs owned
-`std::string` copies. This branch brings Fusion back without giving anything
+`std::string` copies. Fusion is back without giving anything
 up: packet bodies are structs of views adapted with `BOOST_FUSION_ADAPT_STRUCT`
 (`include/fuse-mqtt/wire.hpp`), and MQTT 5 property sets are associative
 Fusion structs keyed by property identifier. The codec API is unchanged.
