@@ -1,7 +1,7 @@
 # fuse-mqtt
 
-An MQTT 3.1.1 client for long-running devices, built on Boost.Asio. It
-publishes and subscribes at QoS 0 and 1.
+An MQTT 3.1.1 and MQTT 5 client for long-running devices, built on
+Boost.Asio. It publishes and subscribes at QoS 0 and 1.
 
 All of its memory is allocated when the client is created. Once connected it
 makes no heap allocations, and its memory use does not grow, however long the
@@ -13,7 +13,8 @@ broker, including broker crashes and a degraded network link. See
 [ROADMAP.md](ROADMAP.md) for the full list and [BENCHMARKS.md](BENCHMARKS.md)
 for a comparison with Boost.MQTT5.
 
-Not supported: QoS 2, MQTT 5, WebSockets, and platforms without an OS.
+Not supported: QoS 2, MQTT 5 enhanced authentication (AUTH), subscription
+identifiers, WebSockets, and platforms without an OS.
 
 ## Example
 
@@ -98,6 +99,62 @@ already requires; each block has a 16-byte header). The free lists are
 bounded (`max_cached_bytes_per_class`, 64 KiB per class by default), and
 `openssl_pool::stats()` shows how many requests still reach `malloc`.
 
+## MQTT 5
+
+Set `ClientOptions::protocol = fusemqtt::Protocol::V5`. The default is 3.1.1.
+The memory and allocation guarantees are the same for both versions, and every
+integration test runs under each.
+
+```cpp
+o.protocol = fusemqtt::Protocol::V5;
+o.session_expiry_interval = 3600; // unset: 0 with clean_session, else never expires
+o.topic_aliases_out = 8;          // optional: send repeated topics as 2-byte aliases
+
+const fusemqtt::codec::v5::UserProperty units[] { { "unit", "C" } };
+fusemqtt::PublishOptions po;
+po.message_expiry = 300; // dropped unsent if still queued after 5 minutes
+po.content_type = "text/plain";
+po.user_properties = units;
+client->publish("sensors/temp", "21.5", 1, false, po);
+
+cb.on_message = [](const fusemqtt::Message& m) {
+    auto type = m.content_type(); // std::optional<std::string_view>, a view like m.topic
+    m.for_each_user_property([](std::string_view name, std::string_view value) { /* ... */ });
+};
+cb.on_publish_refused = [](std::string_view topic, std::uint8_t reason) { /* e.g. 0x87 not authorized */ };
+```
+
+What the client does with MQTT 5:
+
+- **Broker limits.** It obeys the limits in the CONNACK:
+  - Receive Maximum: the number of QoS 1 messages in flight.
+  - Maximum Packet Size, Maximum QoS and Retain Available. Once these are
+    known, `publish()` refuses messages that break them (`TooLarge`,
+    `QoSNotSupported`, `RetainNotSupported`). Messages queued earlier are
+    dropped unsent and reported to `on_publish_refused`.
+  - Server Keep Alive.
+  - An assigned client identifier, which is reused on reconnect.
+- **Its own limits.** It sends its own limits too:
+  - Maximum Packet Size, equal to `receive_buffer_size`.
+  - `receive_maximum`, if set.
+  - `topic_aliases_in`.
+- **Reason codes.**
+  - A refused CONNACK, or a DISCONNECT from the broker, reaches
+    `on_connection_lost` as an error in `reason_category()`. The client then
+    reconnects as usual.
+  - PUBACK errors go to `on_publish_refused`.
+  - SUBACK and UNSUBACK codes go to `on_subscribe_result` and
+    `on_unsubscribe_result`.
+- **Message Expiry.** The client counts it down while a message is queued or
+  spooled, and drops the message once it expires (`stats().dropped_expired`).
+- **Topic aliases.** These are off by default.
+  - Outgoing aliases are applied as each message is written, so queued
+    messages are never re-encoded.
+  - Incoming aliases resolve into a fixed table.
+- **Message properties.** These are views into the receive buffer, valid
+  during the callback, the same as `topic` and `payload`.
+- **Shared subscriptions.** `$share/...` filters work as plain filters.
+
 ## Threading
 
 - One thread runs the `io_context`. Callbacks run on that thread.
@@ -119,6 +176,7 @@ The client allocates, once:
 | Outbound queue | `outbound_slots × outbound_slot_size` |
 | Receive buffer | `receive_buffer_size` (larger incoming messages are skipped) |
 | Subscription table | `max_subscriptions × max_filter_length` |
+| MQTT 5 topic aliases (if enabled) | `(topic_aliases_out + topic_aliases_in) × topic_alias_length` |
 | Asio handler memory | 4 × 1 KiB |
 | TLS write staging buffer (TLS only) | 16 KiB |
 
@@ -223,6 +281,10 @@ ctest --test-dir build   # integration tests need mosquitto on PATH
 
 Other options: `FUSE_MQTT_BUILD_APP`, `FUSE_MQTT_BUILD_BENCHMARK`, and
 `ENABLE_SANITIZER_ADDRESS` / `ENABLE_SANITIZER_UNDEFINED_BEHAVIOR`.
+
+CTest runs the integration binaries twice: once with MQTT 3.1.1 and once with
+MQTT 5. To run them directly, set `FUSE_MQTT_PROTOCOL=5`, or 311 for MQTT
+3.1.1.
 
 Soak test (hidden from the default run): `FUSE_MQTT_SOAK_SECONDS=3600
 fuse_mqtt_integration_tests '[soak]'`.

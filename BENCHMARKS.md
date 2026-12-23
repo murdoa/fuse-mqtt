@@ -9,6 +9,7 @@ cmake --build build
 ./build/src_benchmark/fuse_mqtt_benchmark --messages 100000 --payload 64
 ./build/src_benchmark/fuse_mqtt_benchmark --messages 100000 --tls                  # over TLS
 ./build/src_benchmark/fuse_mqtt_benchmark --messages 100000 --tls --openssl-pool   # with the OpenSSL pool
+./build/src_benchmark/fuse_mqtt_benchmark --messages 100000 --mqtt5                # fuse-mqtt speaks MQTT 5 too
 ```
 
 The benchmark starts a private mosquitto on localhost and counts every heap
@@ -153,3 +154,71 @@ and without checking errors. Its Boost.MQTT5 QoS 1 runs posted 100,000
 publishes at once; 34,465 of them failed immediately when packet ids ran out,
 and those failures were counted as completions. It also claimed Boost.MQTT5
 kept all 100,000 messages during the outage; it keeps 65,535.
+
+## MQTT 5
+
+Boost.MQTT5 speaks only MQTT 5. In the tables above, fuse-mqtt spoke 3.1.1.
+Here both libraries speak MQTT 5 (`--mqtt5`). Each figure is the median of 5
+runs of 100,000 messages with a 64-byte payload, run on 2026-12-22 on the same
+machine as above.
+
+The machine was busier than for the TLS tables, so absolute rates are lower.
+Compare figures within one table only. The plain-TCP table includes runs taken
+in the same session with fuse-mqtt on 3.1.1, to show that the protocol version
+makes no measurable difference.
+
+```sh
+fuse_mqtt_benchmark --mqtt5
+fuse_mqtt_benchmark --mqtt5 --tls
+fuse_mqtt_benchmark --mqtt5 --tls --openssl-pool
+```
+
+Every run delivered every message. No run failed one, except where the outage
+column shows drops (see below).
+
+### Plain TCP
+
+| library | QoS 0 msgs/s | QoS 1 msgs/s | allocs/msg (QoS 0 / 1) | peak heap KiB (QoS 1) |
+|---|---|---|---|---|
+| fuse-mqtt, MQTT 5 | 282k | 55.8k | 0 / 0 | 0 |
+| fuse-mqtt, MQTT 3.1.1 (same session) | 281k | 57.5k | 0 / 0 | 0 |
+| Boost.MQTT5 (posted) | 266k | 22.7k | 15.0 / 17.9 | 1,800 |
+| Boost.MQTT5 (io thread) | 289k | 23.3k | 13.0 / 16.9 | 1,846 |
+
+### TLS
+
+| library | QoS 0 msgs/s | QoS 1 msgs/s | allocs/msg (QoS 0 / 1) |
+|---|---|---|---|
+| fuse-mqtt, MQTT 5 | 246k | 30.3k | 0.19 / 2.4–2.8 |
+| Boost.MQTT5 (posted) | 215k | 18.2k | 15.3 / 25.6 |
+| Boost.MQTT5 (io thread) | 238k | 17.8k | 13.3 / 24.7 |
+| *with the OpenSSL pool installed (both libraries):* | | | |
+| fuse-mqtt, MQTT 5 | 260k | 31.9k | 0 / 0 |
+| Boost.MQTT5 (posted) | 239k | 19.1k | 15.1 / 21.8 |
+| Boost.MQTT5 (io thread) | 250k | 16.6k | 13.1 / 21.0 |
+
+### Outage (broker down, 100,000 QoS 1 messages)
+
+- **fuse-mqtt:** its 4,096 slots fill, and the policy drops the oldest
+  95,904 messages, all of them counted. It makes 0 allocations, the same as
+  in 3.1.1.
+- **Boost.MQTT5:** it queues every message, with a peak heap of 29–31 MiB.
+
+### Reading the MQTT 5 results
+
+- **QoS 0.** Rates overlap between the libraries and from run to run. The
+  ranges are wide; for example, fuse-mqtt's plain-TCP runs spanned
+  262k–484k. QoS 0 is bounded by the broker and the socket, not the client.
+- **QoS 1.**
+  - fuse-mqtt is about 2.4× faster on plain TCP and 1.7× faster on TLS, with
+    no overlap between the ranges.
+  - Its MQTT 5 and 3.1.1 rates are the same within noise. The only
+    difference on the wire is the empty properties byte in each packet.
+  - Boost.MQTT5's QoS 1 rates are close to its own figures in the tables
+    above, where fuse-mqtt spoke 3.1.1, so the protocol switch did not change
+    the comparison.
+- **Allocations.**
+  - fuse-mqtt makes 0 allocations in MQTT 5, as in 3.1.1.
+  - Over TLS without the pool, the only allocations are OpenSSL's own record
+    layer, as in 3.1.1. With the pool, there are none.
+  - Boost.MQTT5 makes 13–26 allocations per message.

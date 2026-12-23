@@ -251,7 +251,30 @@ plain filters (`$share/...`) without special handling.
       zero-allocation tests (TCP, spool) use aliases and properties in
       MQTT 5. Fuzzers cover aliases both ways and the layout and raw
       properties helpers.
-- [ ] **V5 Hardening:** client fuzzer over MQTT 5; zero-allocation tests (TCP,
+- [x] **V5 Hardening:** client fuzzer over MQTT 5; zero-allocation tests (TCP,
       TLS + pool, spool) and soak in MQTT 5; aarch64.
-- [ ] **V6 Measured:** benchmark against Boost.MQTT5 in MQTT 5; README and
+      Done 2026-12-22.
+      - Fuzzing: the client fuzzer has run both versions since V2, with
+        aliases, properties and limits added in V3–V4. It found one bug, an
+        undefined `memcpy` (fixed).
+      - Integration: CTest runs the integration and OpenSSL-pool binaries
+        under 3.1.1 and 5, on x86 and on aarch64 (qemu) in
+        `nix flake check`.
+      - Zero allocations: the tests (TCP, TLS with the pool, spool) hold in
+        MQTT 5. The TCP and spool tests use topic aliases, message
+        properties and Message Expiry.
+      - Soak: the MQTT 5 soak uses topic aliases. It ran 900 s: 839 rounds of
+        random faults, 2,126,160 QoS 1 messages published and all acked,
+        558 reconnects, heap flat at 4.78 MB, fds 16 → 16. The 3.1.1 soak
+        ran 600 s and passed as well.
+- [x] **V6 Measured:** benchmark against Boost.MQTT5 in MQTT 5; README and
       BENCHMARKS updated.
+      Done 2026-12-22. `fuse_mqtt_benchmark --mqtt5` (BENCHMARKS.md,
+      "MQTT 5"; median of 5). Both libraries speaking MQTT 5:
+      - Plain TCP: QoS 1 at 55.8k vs 22.7–23.3k msgs/s, and fuse-mqtt's
+        3.1.1 rate in the same session is equal within noise.
+      - TLS: QoS 1 at 30.3k vs 17.8–18.2k msgs/s; with the pool, 31.9k vs
+        16.6–19.1k.
+      - Allocations: fuse-mqtt makes 0 (2.4–2.8 per message from OpenSSL
+        without the pool); Boost.MQTT5 makes 13–26 per message.
+      - README documents MQTT 5.

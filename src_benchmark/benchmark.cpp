@@ -1,7 +1,9 @@
 // fuse-mqtt vs Boost.MQTT5: throughput and heap use against a private mosquitto.
 //
-//   fuse_mqtt_benchmark [--messages N] [--payload BYTES] [--tls] [--openssl-pool]
+//   fuse_mqtt_benchmark [--messages N] [--payload BYTES] [--tls] [--openssl-pool] [--mqtt5]
 //
+//   --mqtt5         fuse-mqtt speaks MQTT 5 too (Boost.MQTT5 always does);
+//                   without it fuse-mqtt uses MQTT 3.1.1
 //   --tls           connect over TLS (TLS 1.3, certificate and host name
 //                   verified by both libraries)
 //   --openssl-pool  install fuse-mqtt's optional OpenSSL pool first; it is
@@ -66,6 +68,7 @@ namespace {
 
 std::int64_t g_fuse_footprint = 0;
 bool g_tls = false;
+bool g_mqtt5 = false; // fuse-mqtt protocol
 
 const char* host() { return g_tls ? "localhost" : "127.0.0.1"; } // the certificate is for "localhost"
 
@@ -193,6 +196,7 @@ Result run_fuse_with(Broker& broker, const char* scenario, std::uint64_t n, cons
     o.host = host();
     o.port = broker.port_str();
     o.client_id = std::string("fuse-bench-") + scenario;
+    o.protocol = g_mqtt5 ? fusemqtt::Protocol::V5 : fusemqtt::Protocol::V311;
     o.outbound_slots = 4096;
     o.outbound_slot_size = 64 + payload.size();
     o.overflow = outage ? fusemqtt::OverflowPolicy::DropOldest : fusemqtt::OverflowPolicy::Block;
@@ -370,6 +374,8 @@ int main(int argc, char** argv) {
             g_tls = true;
         else if (a == "--openssl-pool")
             pool = true;
+        else if (a == "--mqtt5")
+            g_mqtt5 = true;
         else {
             std::fprintf(stderr, "unknown argument: %s\n", argv[i]);
             return 2;
@@ -390,12 +396,13 @@ int main(int argc, char** argv) {
     bo.plain_listener = g_tls; // for the delivery checker
     Broker broker { bo };
 
-    std::printf("%llu messages, %zu-byte payload, topic of 28 bytes, %s%s\n\n", static_cast<unsigned long long>(n),
-        payload_size, g_tls ? "TLS" : "plain TCP", pool ? ", OpenSSL pool installed (both libraries)" : "");
+    std::printf("%llu messages, %zu-byte payload, topic of 28 bytes, %s%s; fuse-mqtt speaks MQTT %s, Boost.MQTT5 MQTT 5\n\n",
+        static_cast<unsigned long long>(n), payload_size, g_tls ? "TLS" : "plain TCP",
+        pool ? ", OpenSSL pool installed (both libraries)" : "", g_mqtt5 ? "5" : "3.1.1");
     std::printf("| %-23s | %-6s | %9s | %12s | %10s | %14s | %6s | %9s |\n", "library", "test", "messages", "msgs/s", "allocs/msg", "peak heap KiB", "failed", "delivered");
     std::printf("|-------------------------|--------|-----------|--------------|------------|----------------|--------|-----------|\n");
     for (const char* scenario : { "qos0", "qos1", "outage" }) {
-        print("fuse-mqtt", scenario, run_fuse(broker, scenario, n, payload));
+        print(g_mqtt5 ? "fuse-mqtt (MQTT 5)" : "fuse-mqtt (MQTT 3.1.1)", scenario, run_fuse(broker, scenario, n, payload));
 #ifdef HAVE_BOOST_MQTT5
         print("Boost.MQTT5 (posted)", scenario, run_mqtt5(broker, scenario, n, payload, false));
         print("Boost.MQTT5 (io thread)", scenario, run_mqtt5(broker, scenario, n, payload, true));

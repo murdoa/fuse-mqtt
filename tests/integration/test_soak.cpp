@@ -156,6 +156,8 @@ TEST_CASE("soak: random faults for a long time", "[.][soak][integration]") {
     po.keep_alive_seconds = 1;
     po.outbound_slots = 1'024;
     po.overflow = OverflowPolicy::Block;
+    if (po.protocol == Protocol::V5)
+        po.topic_aliases_out = 4; // MQTT 5: aliases must survive every fault too
     std::atomic<int> pub_connects { 0 };
     ClientCallbacks pcb;
     pcb.on_connect = [&](bool) { ++pub_connects; };
