@@ -29,6 +29,7 @@ enum class PacketType : std::uint8_t {
     PINGREQ = 12,
     PINGRESP = 13,
     DISCONNECT = 14,
+    AUTH = 15, // MQTT 5 only; a 3.1.1 client treats it as a protocol error
 };
 
 inline constexpr std::uint32_t max_remaining_length = 268'435'455;
@@ -70,7 +71,7 @@ inline ParseStatus parse_header(std::span<const std::uint8_t> in, Header& out) {
     if (in.size() < 2)
         return ParseStatus::NeedMore;
     const std::uint8_t type = static_cast<std::uint8_t>(in[0] >> 4);
-    if (type < 1 || type > 14)
+    if (type < 1)
         return ParseStatus::Malformed;
 
     std::uint32_t value = 0;

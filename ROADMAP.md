@@ -184,10 +184,17 @@ plain filters (`$share/...`) without special handling.
 
 ### Milestones
 
-- [ ] **V1 Codec:** properties reader and writer; MQTT 5 CONNECT, CONNACK,
+- [x] **V1 Codec:** properties reader and writer; MQTT 5 CONNECT, CONNACK,
       PUBLISH, PUBACK, SUBSCRIBE (options byte), SUBACK, UNSUBSCRIBE,
       UNSUBACK, DISCONNECT, AUTH (decode only). Unit tests from hand-written
       byte vectors; codec fuzzer covers both versions.
+      Done 2026-12-22: `include/fuse-mqtt/codec5.hpp`. One table drives
+      property checks (identifier known, allowed in that packet, type,
+      length, range, duplicates); decoders return views only. Encoders share
+      one body function for sizing and writing, so the two cannot disagree.
+      The fuzzer's MQTT 5 mode re-encodes every accepted PUBLISH and checks
+      the result decodes to the same message and re-encodes to the same
+      bytes: 13 million inputs, no failures.
 - [ ] **V2 Client core:** `ClientOptions::protocol`; connect, publish,
       subscribe and receive over MQTT 5; CONNACK limits honoured; reason
       codes reported; broker DISCONNECT handled. Existing integration suite

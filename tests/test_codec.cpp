@@ -50,9 +50,10 @@ TEST_CASE("parse_header", "[codec]") {
         const bytes b { 0x30, 0x80, 0x80, 0x80, 0x80, 0x01 };
         REQUIRE(codec::parse_header(b, h) == codec::ParseStatus::Malformed);
     }
-    SECTION("reserved packet types are malformed") {
+    SECTION("type 0 is reserved; type 15 is AUTH (MQTT 5), left to the client to reject in 3.1.1") {
         REQUIRE(codec::parse_header(bytes { 0x00, 0x00 }, h) == codec::ParseStatus::Malformed);
-        REQUIRE(codec::parse_header(bytes { 0xF0, 0x00 }, h) == codec::ParseStatus::Malformed);
+        REQUIRE(codec::parse_header(bytes { 0xF0, 0x00 }, h) == codec::ParseStatus::Ok);
+        REQUIRE(h.type == codec::PacketType::AUTH);
     }
 }
 
