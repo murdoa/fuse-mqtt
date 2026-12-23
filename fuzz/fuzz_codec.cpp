@@ -157,6 +157,25 @@ void fuzz_packets_v5(std::span<const std::uint8_t> in) {
                     check(r2.ok);
                     const auto n2 = v5::encode_publish(out2, q->topic, q->payload, q->qos, q->retain, q->dup, q->packet_id, r2.props);
                     check(n2 == n1 && std::memcmp(out1, out2, n1) == 0);
+
+                    // The layout found matches the decoded packet, and the
+                    // properties stored and re-encoded through `raw` (as the
+                    // spool does) give the same bytes.
+                    const auto l = v5::publish_layout({ out1, n1 });
+                    check(l && l->topic_length == q->topic.size() && n1 - l->payload_offset == q->payload.size()
+                        && l->properties_length == q->properties.raw().size());
+                    if (const auto off = v5::property_value_offset({ out1, n1 }, v5::PropertyId::message_expiry_interval))
+                        check(q->properties.find(v5::PropertyId::message_expiry_interval) && off + 4 <= l->payload_offset);
+                    static std::uint8_t blob[300 * 1024];
+                    static std::uint8_t out3[300 * 1024];
+                    const auto bn = v5::write_properties(blob, r2.props);
+                    check(bn == q->properties.raw().size());
+                    v5::PublishProperties raw;
+                    raw.raw = { blob, bn };
+                    if (bn > 0 && !q->topic.empty()) { // alias-only needs topic_alias as a field, not in raw
+                        const auto n3 = v5::encode_publish(out3, q->topic, q->payload, q->qos, q->retain, q->dup, q->packet_id, raw);
+                        check(n3 == n1 && std::memcmp(out1, out3, n1) == 0);
+                    }
                 }
             }
         }

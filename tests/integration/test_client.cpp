@@ -193,6 +193,9 @@ TEST_CASE("no heap allocations after connect", "[integration][alloc]") {
     auto o = local_options(broker.port_str(), "alloc");
     o.outbound_slots = 1024;
     o.overflow = OverflowPolicy::Block;
+    const bool v5 = o.protocol == Protocol::V5;
+    if (v5)
+        o.topic_aliases_out = 4; // MQTT 5: aliases and properties are allocation-free too
     ClientCallbacks cb;
     cb.on_connect = [&](bool) { connected = true; };
     cb.on_suback = [&](std::uint64_t, std::string_view, bool granted) { subacks += granted; };
@@ -201,6 +204,12 @@ TEST_CASE("no heap allocations after connect", "[integration][alloc]") {
         // Wildcard dispatch: each message must match its own subscription.
         if (!m.matched || m.tag != m.qos)
             mismatched.fetch_add(1, std::memory_order_relaxed);
+        if (v5 && m.qos == 1) { // its properties came through
+            int users = 0;
+            m.for_each_user_property([&](std::string_view, std::string_view) { ++users; });
+            if (m.content_type() != "text/plain" || users != 2 || !m.message_expiry())
+                mismatched.fetch_add(1, std::memory_order_relaxed);
+        }
         (m.qos == 0 ? received0 : received1).fetch_add(1, std::memory_order_relaxed);
     };
     auto c = TcpClient::create(t.io, o, cb);
@@ -214,10 +223,17 @@ TEST_CASE("no heap allocations after connect", "[integration][alloc]") {
     c->subscribe("alloc/q1/#", 1, 1); // multi-level wildcard
     const bool subscribed = wait_for([&] { return subacks.load() == 2; });
     const char payload[] = "payload-0123456789-payload-0123456789";
+    const codec::v5::UserProperty ups[] { { "unit", "C" }, { "site", "roof" } };
+    PublishOptions po;
+    if (v5) {
+        po.message_expiry = 600;
+        po.content_type = "text/plain";
+        po.user_properties = ups;
+    }
     std::uint64_t ok = 0;
     for (std::uint64_t k = 0; k < N; ++k) {
         ok += queued(c->publish("alloc/sensor/q0", payload, 0));
-        ok += queued(c->publish("alloc/q1/sensor/temp", payload, 1));
+        ok += queued(c->publish("alloc/q1/sensor/temp", payload, 1, false, po));
     }
     const bool all_received = wait_for([&] { return received0.load() >= N && received1.load() >= N; }, 60s);
     const bool drained = c->wait_until_drained(30s);

@@ -24,7 +24,10 @@
 // File layout (host byte order; not portable between architectures):
 //   [0, 4096)      two copies of the header, written alternately
 //   [4096, end)    the ring of records, each padded to 8 bytes:
-//                  32-byte record header, topic, payload
+//                  32-byte record header, topic, MQTT 5 properties (if
+//                  any), payload. A record with properties or a message
+//                  expiry is marked by a flag, so files written before
+//                  they existed read the same.
 // The header records where the oldest live record starts. The newest end is
 // found on open by scanning from there while records are intact and their
 // sequence numbers follow on, so a write torn by a crash is discarded.
@@ -101,6 +104,8 @@ public:
         std::uint8_t qos;
         bool retain;
         std::uint64_t seq;
+        std::span<const std::uint8_t> properties; // encoded MQTT 5 properties, without Message Expiry
+        std::uint32_t expires_at = 0;             // Message Expiry as a time (seconds since the epoch); 0: none
     };
 
     enum class Append { Ok, Full, TooLarge, IoError };
@@ -179,9 +184,10 @@ public:
         return size <= max_record_ && used_ + wrap_waste(size) + size < capacity_;
     }
 
-    Append append(std::string_view topic, std::span<const std::uint8_t> payload, std::uint8_t qos, bool retain) {
-        const auto size = record_size(topic.size(), payload.size());
-        if (size > max_record_ || topic.size() > 0xFFFF)
+    Append append(std::string_view topic, std::span<const std::uint8_t> payload, std::uint8_t qos, bool retain,
+        std::span<const std::uint8_t> properties = {}, std::uint32_t expires_at = 0) {
+        const auto size = record_size(topic.size(), properties.size() + payload.size());
+        if (size > max_record_ || topic.size() > 0xFFFF || properties.size() > 0xFFFF)
             return Append::TooLarge;
         const auto waste = wrap_waste(size);
         if (used_ + waste + size >= capacity_)
@@ -207,22 +213,26 @@ public:
         RecordHeader h {};
         h.magic = record_magic;
         h.kind = kind_record;
-        h.flags = static_cast<std::uint8_t>((qos & 0x3u) | (retain ? 0x4u : 0u));
+        const bool extended = !properties.empty() || expires_at != 0;
+        h.flags = static_cast<std::uint8_t>((qos & 0x3u) | (retain ? 0x4u : 0u) | (extended ? flag_extended : 0u));
         h.size = static_cast<std::uint32_t>(size);
         h.seq = head_seq_;
         h.topic_len = static_cast<std::uint16_t>(topic.size());
+        h.props_len = static_cast<std::uint16_t>(properties.size());
         h.payload_len = static_cast<std::uint32_t>(payload.size());
-        h.crc = record_crc(h, topic.data(), payload.data());
+        h.expires_at = expires_at;
+        h.crc = record_crc(h, topic.data(), properties.data(), payload.data());
 
         static constexpr std::uint8_t zeros[8] {};
-        const std::size_t pad = size - record_header_size - topic.size() - payload.size();
-        iovec iov[4] {
+        const std::size_t pad = size - record_header_size - topic.size() - properties.size() - payload.size();
+        iovec iov[5] {
             { &h, sizeof h },
             { const_cast<char*>(topic.data()), topic.size() },
+            { const_cast<std::uint8_t*>(properties.data()), properties.size() },
             { const_cast<std::uint8_t*>(payload.data()), payload.size() },
             { const_cast<std::uint8_t*>(zeros), pad },
         };
-        if (!pwritev_all(iov, 4, off)) {
+        if (!pwritev_all(iov, 5, off)) {
             ++counters_.io_errors;
             return Append::IoError;
         }
@@ -247,8 +257,8 @@ public:
         std::uint64_t off = read_off_;
         RecordHeader h {};
         if (!read_header(off, h) || h.kind != kind_record || h.seq != read_seq_ || !valid_sizes(h)
-            || !pread_all(scratch_.get(), h.topic_len + std::size_t { h.payload_len }, off + record_header_size)
-            || record_crc(h, scratch_.get(), scratch_.get() + h.topic_len) != h.crc) {
+            || !pread_all(scratch_.get(), h.topic_len + std::size_t { h.props_len } + h.payload_len, off + record_header_size)
+            || record_crc(h, scratch_.get(), scratch_.get() + h.topic_len, scratch_.get() + h.topic_len + h.props_len) != h.crc) {
             // Unreadable: everything from here on is lost.
             counters_.corrupt += head_seq_ - read_seq_;
             head_seq_ = read_seq_;
@@ -269,10 +279,12 @@ public:
         }
         return Record {
             std::string_view { reinterpret_cast<const char*>(scratch_.get()), h.topic_len },
-            std::span<const std::uint8_t> { scratch_.get() + h.topic_len, h.payload_len },
+            std::span<const std::uint8_t> { scratch_.get() + h.topic_len + h.props_len, h.payload_len },
             static_cast<std::uint8_t>(h.flags & 0x3u),
             (h.flags & 0x4u) != 0,
             h.seq,
+            std::span<const std::uint8_t> { scratch_.get() + h.topic_len, h.props_len },
+            h.expires_at,
         };
     }
 
@@ -361,10 +373,11 @@ private:
         std::uint64_t seq;
         std::uint32_t crc;
         std::uint16_t topic_len;
-        std::uint16_t reserved;
+        std::uint16_t props_len;  // 0 unless flag_extended (was reserved)
         std::uint32_t payload_len;
-        std::uint32_t reserved2;
+        std::uint32_t expires_at; // 0 unless flag_extended (was reserved)
     };
+    static constexpr std::uint8_t flag_extended = 0x8;
     static_assert(sizeof(RecordHeader) == record_header_size);
 
     struct Loaded {
@@ -375,18 +388,24 @@ private:
 
     static std::uint64_t round8(std::uint64_t n) { return (n + 7) & ~std::uint64_t { 7 }; }
 
-    static std::uint32_t record_crc(const RecordHeader& h, const void* topic, const void* payload) {
+    static std::uint32_t record_crc(const RecordHeader& h, const void* topic, const void* props, const void* payload) {
         std::uint32_t c = detail::crc32(0, &h.seq, sizeof h.seq);
         c = detail::crc32(c, &h.flags, sizeof h.flags);
         c = detail::crc32(c, &h.topic_len, sizeof h.topic_len);
         c = detail::crc32(c, &h.payload_len, sizeof h.payload_len);
         c = detail::crc32(c, topic, h.topic_len);
+        if ((h.flags & flag_extended) != 0) { // older records have neither, and the same CRC as before
+            c = detail::crc32(c, &h.props_len, sizeof h.props_len);
+            c = detail::crc32(c, &h.expires_at, sizeof h.expires_at);
+            c = detail::crc32(c, props, h.props_len);
+        }
         return detail::crc32(c, payload, h.payload_len);
     }
 
     bool valid_sizes(const RecordHeader& h) const {
         return h.magic == record_magic && h.size >= record_header_size && h.size <= max_record_ && h.size % 8 == 0
-            && record_header_size + std::uint64_t { h.topic_len } + h.payload_len <= h.size;
+            && record_header_size + std::uint64_t { h.topic_len } + h.props_len + h.payload_len <= h.size
+            && ((h.flags & flag_extended) != 0 || (h.props_len == 0 && h.expires_at == 0));
     }
 
     // Bytes skipped at the end of the ring if a record of `size` must wrap.
@@ -466,8 +485,8 @@ private:
             const std::uint64_t waste = at == off ? 0 : data_end_ - off;
             if (used + waste + h.size >= capacity_)
                 break;
-            if (!pread_all(scratch_.get(), h.topic_len + std::size_t { h.payload_len }, at + record_header_size)
-                || record_crc(h, scratch_.get(), scratch_.get() + h.topic_len) != h.crc)
+            if (!pread_all(scratch_.get(), h.topic_len + std::size_t { h.props_len } + h.payload_len, at + record_header_size)
+                || record_crc(h, scratch_.get(), scratch_.get() + h.topic_len, scratch_.get() + h.topic_len + h.props_len) != h.crc)
                 break;
             used += waste + h.size;
             off = normalise(at + h.size);

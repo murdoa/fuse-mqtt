@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <vector>
@@ -239,4 +240,62 @@ TEST_CASE("spool: rejects a file it did not create, or a different capacity", "[
     std::fclose(f);
     o.path = junk;
     REQUIRE_THROWS(FileSpool { o, 256, 8 });
+}
+
+TEST_CASE("spool: records with MQTT 5 properties and an expiry time, mixed with plain ones, survive reopening", "[spool]") {
+    TempDir d;
+    const auto o = options(d, SpoolOptions::Mode::Overflow);
+    const std::vector<std::uint8_t> props { 0x03, 0, 4, 't', 'e', 'x', 't' }; // Content Type "text"
+    {
+        FileSpool s { o, 256, 8 };
+        for (std::uint64_t n = 0; n < 60; ++n) {
+            const auto p = payload_for(n);
+            if (n % 3 == 0)
+                REQUIRE(s.append("plain", p, 1, false) == FileSpool::Append::Ok);
+            else if (n % 3 == 1)
+                REQUIRE(s.append("props", p, 1, false, props) == FileSpool::Append::Ok);
+            else
+                REQUIRE(s.append("expiring", p, 0, true, {}, static_cast<std::uint32_t>(1'000'000 + n)) == FileSpool::Append::Ok);
+        }
+    }
+    FileSpool s { o, 256, 8 };
+    REQUIRE(s.counters().recovered == 60);
+    for (std::uint64_t n = 0; n < 60; ++n) {
+        const auto r = s.read_next();
+        REQUIRE(r);
+        REQUIRE(number_of(*r) == n);
+        if (n % 3 == 0) {
+            REQUIRE(r->topic == "plain");
+            REQUIRE(r->properties.empty());
+            REQUIRE(r->expires_at == 0);
+        } else if (n % 3 == 1) {
+            REQUIRE(r->topic == "props");
+            REQUIRE(std::vector<std::uint8_t>(r->properties.begin(), r->properties.end()) == props);
+            REQUIRE(r->expires_at == 0);
+        } else {
+            REQUIRE(r->topic == "expiring");
+            REQUIRE(r->properties.empty());
+            REQUIRE(r->expires_at == 1'000'000 + n);
+            REQUIRE(r->retain);
+        }
+    }
+    REQUIRE(s.counters().corrupt == 0);
+}
+
+TEST_CASE("spool: a damaged properties block is caught by the checksum", "[spool]") {
+    TempDir d;
+    const auto o = options(d, SpoolOptions::Mode::Overflow);
+    const std::vector<std::uint8_t> props { 0x03, 0, 4, 't', 'e', 'x', 't' };
+    {
+        FileSpool s { o, 256, 8 };
+        REQUIRE(s.append("a", payload_for(0), 1, false, props) == FileSpool::Append::Ok);
+    }
+    { // flip a byte of the properties: header (32) + topic (1) + 3
+        std::fstream f { o.path, std::ios::in | std::ios::out | std::ios::binary };
+        f.seekp(static_cast<std::streamoff>(FileSpool::data_begin + FileSpool::record_header_size + 1 + 3));
+        f.put('X');
+    }
+    FileSpool s { o, 256, 8 };
+    REQUIRE(s.counters().recovered == 0);
+    REQUIRE_FALSE(s.read_next());
 }

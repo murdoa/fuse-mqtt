@@ -228,8 +228,29 @@ plain filters (`$share/...`) without special handling.
       (0x93). Tests: queue unit tests; scripted-broker tests for each
       limit; 2000 QoS 1 messages round trip through mosquitto with
       `max_inflight_messages 3`.
-- [ ] **V4 Properties and aliases:** publish options and received message
+- [x] **V4 Properties and aliases:** publish options and received message
       properties; Session and Message Expiry; topic aliases both ways.
+      Done 2026-12-22. `PublishOptions` (Message Expiry, Payload Format,
+      Content Type, Response Topic, Correlation Data, user properties) is
+      encoded into the slot once; 3.1.1 refuses it
+      (`PropertiesNotSupported`). `Message::properties` is a view with
+      accessors and `for_each_user_property`. Message Expiry is enforced
+      client-side: an expired message is dropped unsent
+      (`stats().dropped_expired`), and the interval sent is the time left,
+      rewritten in place on every write. The spool stores properties and
+      the expiry as a time, so both survive a restart; records without
+      them keep the old layout and checksum. Outgoing aliases (`topic_aliases_out`, LRU within the
+      broker's maximum) are applied at write time by scatter-gather around
+      the unchanged slot, so resends after a reconnect need no re-encoding;
+      incoming aliases (`topic_aliases_in`) resolve into a fixed table.
+      Both are off by default. Tests: properties end to end through
+      mosquitto; expiry countdown and drop; spool with properties and
+      expiry across a restart; alias wire bytes (establish, reuse, LRU
+      replacement); 900 aliased QoS 1 messages through mosquitto across
+      two broker restarts; incoming alias resolution and misuse. The
+      zero-allocation tests (TCP, spool) use aliases and properties in
+      MQTT 5. Fuzzers cover aliases both ways and the layout and raw
+      properties helpers.
 - [ ] **V5 Hardening:** client fuzzer over MQTT 5; zero-allocation tests (TCP,
       TLS + pool, spool) and soak in MQTT 5; aarch64.
 - [ ] **V6 Measured:** benchmark against Boost.MQTT5 in MQTT 5; README and

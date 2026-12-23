@@ -242,7 +242,7 @@ TEST_CASE("send limits: messages the broker forbids are named and dropped, never
         if (!v)
             break;
         dropped.emplace_back(t, v);
-        f.q.drop_pending_head(ids);
+        f.q.drop_pending_head(ids, v);
         if (dropped.size() == 3)
             break;
     }

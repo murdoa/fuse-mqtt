@@ -532,11 +532,13 @@ struct PublishProperties {
     std::optional<std::string_view> response_topic;
     std::optional<std::span<const std::uint8_t>> correlation_data;
     std::span<const UserProperty> user_properties;
+    // Properties already encoded (by write_properties), written last as is.
+    std::span<const std::uint8_t> raw;
 
     bool fits() const {
         return (!content_type || detail::fits_string(*content_type)) && (!response_topic || detail::fits_string(*response_topic))
             && (!correlation_data || detail::fits_string(*correlation_data)) && detail::fits_user_properties(user_properties)
-            && (!payload_format || *payload_format <= 1);
+            && (!payload_format || *payload_format <= 1) && raw.size() <= max_remaining_length;
     }
 
     template <typename Sink>
@@ -555,8 +557,81 @@ struct PublishProperties {
         if (correlation_data)
             detail::prop_bin(s, P::correlation_data, *correlation_data);
         detail::user_properties(s, user_properties);
+        s.bytes(raw.data(), raw.size());
     }
 };
+
+// The contents of a PublishProperties block (no length prefix): its size,
+// and writing it to `out` (returns bytes written, 0 if it does not fit or
+// cannot be represented). Used to store properties and re-encode them later
+// through PublishProperties::raw.
+inline std::size_t properties_size(const PublishProperties& props) {
+    return props.fits() ? detail::props_size([&](auto& k) { props.write(k); }) : 0;
+}
+inline std::size_t write_properties(std::span<std::uint8_t> out, const PublishProperties& props) {
+    const std::size_t n = properties_size(props);
+    if (n == 0 || n > out.size())
+        return 0;
+    detail::Writer w { { out.data(), out.data() + out.size() } };
+    props.write(w);
+    return n;
+}
+
+// The layout of an encoded PUBLISH, for rewriting it on the way out.
+struct PublishLayout {
+    std::size_t header_length = 0;     // first byte and remaining length
+    std::size_t topic_length = 0;      // the topic, without its 2-byte length
+    std::size_t packet_id_length = 0;  // 2 for QoS 1 and 2, else 0
+    std::size_t properties_offset = 0; // start of the properties' length
+    std::uint32_t properties_length = 0;
+    std::size_t properties_begin = 0;  // first byte of the properties
+    std::size_t payload_offset = 0;
+};
+
+// Layout of a well-formed encoded PUBLISH (as written by encode_publish).
+inline std::optional<PublishLayout> publish_layout(std::span<const std::uint8_t> packet) {
+    PublishLayout l;
+    std::size_t pos = 1;
+    std::uint32_t rl = 0;
+    if (packet.empty() || !detail::read_varint(packet, pos, rl) || packet.size() - pos != rl)
+        return std::nullopt;
+    l.header_length = pos;
+    std::span<const std::uint8_t> topic;
+    if (!detail::read_bytes(packet, pos, topic))
+        return std::nullopt;
+    l.topic_length = topic.size();
+    l.packet_id_length = ((packet[0] >> 1) & 0x3u) ? 2 : 0;
+    pos += l.packet_id_length;
+    l.properties_offset = pos;
+    if (pos > packet.size() || !detail::read_varint(packet, pos, l.properties_length) || packet.size() - pos < l.properties_length)
+        return std::nullopt;
+    l.properties_begin = pos;
+    l.payload_offset = pos + l.properties_length;
+    return l;
+}
+
+// Offset within an encoded PUBLISH of the value of property `id` (the first
+// one), or 0 if absent.
+inline std::size_t property_value_offset(std::span<const std::uint8_t> packet, PropertyId id) {
+    const auto l = publish_layout(packet);
+    if (!l)
+        return 0;
+    const auto raw = packet.subspan(l->properties_begin, l->properties_length);
+    std::size_t p = 0;
+    while (p < raw.size()) {
+        const std::size_t at = p;
+        Property prop;
+        if (!detail::read_property(raw, p, 0x07FF, prop))
+            return 0;
+        if (prop.id == id) {
+            std::size_t v = at;
+            std::uint32_t ignored = 0;
+            detail::read_varint(raw, v, ignored); // past the identifier
+            return l->properties_begin + v;
+        }
+    }
+    return 0;
+}
 
 namespace detail {
     template <typename Sink>

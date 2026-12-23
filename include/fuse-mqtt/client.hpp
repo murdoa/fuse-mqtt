@@ -100,6 +100,15 @@ struct ClientOptions {
     // Packet Size = receive_buffer_size, so the broker drops larger messages
     // instead of sending them.
     std::optional<std::uint16_t> receive_maximum;
+    // MQTT 5 topic aliases, off unless set. Out: up to this many topics are
+    // sent as a 2-byte alias after their first use (within the broker's
+    // Topic Alias Maximum; least recently used replaced). In: the Topic Alias
+    // Maximum we send, so the broker may do the same. Topics longer than
+    // topic_alias_length are never aliased (in: one the broker aliases is
+    // then unusable, and the connection is dropped if it is used).
+    std::uint16_t topic_aliases_out = 0;
+    std::uint16_t topic_aliases_in = 0;
+    std::size_t topic_alias_length = 128;
 
     // Memory bounds
     std::size_t outbound_slots = 256;
@@ -134,6 +143,23 @@ enum class PublishResult {
     WouldDeadlock, // Block policy on the io_context thread with a full queue
     QoSNotSupported,    // MQTT 5: above the broker's Maximum QoS
     RetainNotSupported, // MQTT 5: the broker does not allow retained messages
+    PropertiesNotSupported, // PublishOptions given, but the protocol is MQTT 3.1.1
+    InvalidProperties,      // e.g. a Response Topic that is not a valid topic name
+};
+
+// MQTT 5 message properties for publish(). Views: copied into the message
+// when it is queued.
+struct PublishOptions {
+    std::optional<std::uint32_t> message_expiry; // seconds; unsent once passed, and counted down while queued
+    std::optional<bool> payload_utf8;            // Payload Format Indicator
+    std::optional<std::string_view> content_type;
+    std::optional<std::string_view> response_topic;
+    std::optional<std::span<const std::uint8_t>> correlation_data;
+    std::span<const codec::v5::UserProperty> user_properties;
+
+    bool empty() const {
+        return !message_expiry && !payload_utf8 && !content_type && !response_topic && !correlation_data && user_properties.empty();
+    }
 };
 
 inline bool queued(PublishResult r) {
@@ -156,7 +182,37 @@ struct Message {
     bool dup;
     bool matched;          // false if no local subscription matched the topic
     std::uint64_t tag;     // tag of the first matching subscription
+    // MQTT 5: the message's properties as received (empty in 3.1.1). Views
+    // into the receive buffer, like topic and payload. The accessors below
+    // cover the usual ones; iterate `properties` for the rest.
+    codec::v5::Properties properties {};
+
     std::string_view payload_view() const { return { reinterpret_cast<const char*>(payload.data()), payload.size() }; }
+
+    std::optional<std::uint32_t> message_expiry() const { return integer(codec::v5::PropertyId::message_expiry_interval); }
+    std::optional<bool> payload_utf8() const {
+        const auto v = integer(codec::v5::PropertyId::payload_format_indicator);
+        return v ? std::optional<bool> { *v == 1 } : std::nullopt;
+    }
+    std::optional<std::string_view> content_type() const { return text(codec::v5::PropertyId::content_type); }
+    std::optional<std::string_view> response_topic() const { return text(codec::v5::PropertyId::response_topic); }
+    std::optional<std::span<const std::uint8_t>> correlation_data() const {
+        const auto p = properties.find(codec::v5::PropertyId::correlation_data);
+        return p ? std::optional<std::span<const std::uint8_t>> { p->data } : std::nullopt;
+    }
+    // f(name, value) for each user property, in order.
+    template <typename F>
+    void for_each_user_property(F&& f) const { codec::v5::for_each_user_property(properties, std::forward<F>(f)); }
+
+private:
+    std::optional<std::uint32_t> integer(codec::v5::PropertyId id) const {
+        const auto p = properties.find(id);
+        return p ? std::optional<std::uint32_t> { p->integer } : std::nullopt;
+    }
+    std::optional<std::string_view> text(codec::v5::PropertyId id) const {
+        const auto p = properties.find(id);
+        return p ? std::optional<std::string_view> { p->text } : std::nullopt;
+    }
 };
 
 struct ClientStats {
@@ -189,6 +245,7 @@ struct ClientStats {
     // MQTT 5 (zero in 3.1.1)
     std::uint64_t publish_refused = 0;      // PUBACKs with an error reason code (those messages were not accepted)
     std::uint64_t dropped_by_limits = 0;    // queued messages the broker's limits forbid sending (too large, QoS, retain)
+    std::uint64_t dropped_expired = 0;      // queued messages whose Message Expiry passed before they were sent
     std::uint8_t last_publish_refusal = 0;  // its reason code
     std::uint64_t broker_disconnects = 0;   // DISCONNECTs received from the broker
     std::uint8_t last_disconnect_reason = 0;
@@ -257,7 +314,7 @@ public:
         , sub_buf_ { std::make_unique<std::uint8_t[]>(sub_buf_size_) }
         , batch_cap_ { std::max<std::size_t>(opts_.max_write_batch, 1) }
         , batch_items_ { std::make_unique<OutboundQueue::Index[]>(batch_cap_) }
-        , bufs_ { std::make_unique<boost::asio::const_buffer[]>(batch_cap_ + 2) }
+        , bufs_ { std::make_unique<boost::asio::const_buffer[]>(2 + 4 * batch_cap_) } // control, (un)subscribe, up to 4 per PUBLISH
         , v5_ { opts_.protocol == Protocol::V5 }
         , clean_session_ { opts_.clean_session }
         , keep_alive_ { opts_.keep_alive_seconds }
@@ -278,6 +335,23 @@ public:
             init_connect_v5();
         else
             init_connect_v311();
+        if (v5_) {
+            if (opts_.topic_alias_length > 0xFFFF)
+                throw std::invalid_argument("topic_alias_length too large");
+            alias_len_ = opts_.topic_alias_length;
+            if (opts_.topic_aliases_out > 0) {
+                alias_scratch_ = std::make_unique<std::uint8_t[]>(alias_scratch_per_message * batch_cap_);
+                alias_out_ = std::make_unique<char[]>(opts_.topic_aliases_out * alias_len_);
+                alias_out_len_ = std::make_unique<std::uint16_t[]>(opts_.topic_aliases_out);
+                alias_out_used_ = std::make_unique<std::uint64_t[]>(opts_.topic_aliases_out);
+            }
+            if (opts_.topic_aliases_in > 0) {
+                alias_in_ = std::make_unique<char[]>(opts_.topic_aliases_in * alias_len_);
+                alias_in_len_ = std::make_unique<std::uint16_t[]>(opts_.topic_aliases_in);
+            }
+            if (spool_)
+                props_scratch_ = std::make_unique<std::uint8_t[]>(queue_.slot_size());
+        }
     }
 
     Client(const Client&) = delete;
@@ -314,11 +388,24 @@ public:
     // ---- publish ----------------------------------------------------------
 
     PublishResult publish(std::string_view topic_name, std::span<const std::uint8_t> payload, std::uint8_t qos = 0, bool retain = false) {
+        return publish(topic_name, payload, qos, retain, PublishOptions {});
+    }
+
+    // With MQTT 5 message properties.
+    PublishResult publish(std::string_view topic_name, std::span<const std::uint8_t> payload, std::uint8_t qos, bool retain,
+        const PublishOptions& po) {
         if (!topic::valid_name(topic_name))
             return PublishResult::InvalidTopic;
         if (qos > 1)
             return PublishResult::InvalidQoS;
-        const std::size_t size = publish_size(topic_name, payload.size(), qos);
+        if (!po.empty() && !v5_)
+            return PublishResult::PropertiesNotSupported;
+        if (po.response_topic && !topic::valid_name(*po.response_topic))
+            return PublishResult::InvalidProperties;
+        const auto props = to_properties(po);
+        if (!props.fits())
+            return PublishResult::InvalidProperties;
+        const std::size_t size = publish_size(topic_name, payload.size(), qos, props);
         if (size == 0 || size > queue_.slot_size()) {
             too_large_.fetch_add(1, std::memory_order_relaxed);
             return PublishResult::TooLarge;
@@ -342,7 +429,7 @@ public:
             // uses it once memory is full, and keeps using it while it holds
             // anything, so messages stay in order.
             if (spool_ && (spool_->mode() == SpoolOptions::Mode::WriteAhead || spool_->has_unread() || queue_.full())) {
-                result = publish_to_spool(lock, topic_name, payload, qos, retain);
+                result = publish_to_spool(lock, topic_name, payload, qos, retain, props);
                 if (!queued(result))
                     return result;
                 refill_locked();
@@ -375,8 +462,10 @@ public:
                     return PublishResult::Rejected;
                 }
             }
-            const std::size_t written = encode_publish(queue_.slot_data(slot), topic_name, payload, qos, retain, packet_id);
+            const std::size_t written = encode_publish(queue_.slot_data(slot), topic_name, payload, qos, retain, packet_id, props);
             queue_.commit(slot, written, qos, packet_id);
+            if (props.message_expiry)
+                set_expiry_locked(slot, *props.message_expiry);
         }
         wake();
         return result;
@@ -384,6 +473,10 @@ public:
 
     PublishResult publish(std::string_view topic_name, std::string_view payload, std::uint8_t qos = 0, bool retain = false) {
         return publish(topic_name, std::span<const std::uint8_t> { reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size() }, qos, retain);
+    }
+
+    PublishResult publish(std::string_view topic_name, std::string_view payload, std::uint8_t qos, bool retain, const PublishOptions& po) {
+        return publish(topic_name, std::span<const std::uint8_t> { reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size() }, qos, retain, po);
     }
 
     // ---- subscribe --------------------------------------------------------
@@ -459,6 +552,7 @@ public:
             std::lock_guard lock { mutex_ };
             s.publish_refused = publish_refused_;
             s.dropped_by_limits = queue_.counters().dropped_by_limits;
+            s.dropped_expired = queue_.counters().dropped_expired + spool_expired_;
             s.last_publish_refusal = last_publish_refusal_;
             s.broker_disconnects = broker_disconnects_;
             s.last_disconnect_reason = last_disconnect_reason_;
@@ -478,14 +572,41 @@ private:
 
     // ---- protocol version -------------------------------------------------
 
-    std::size_t publish_size(std::string_view topic_name, std::size_t payload_len, std::uint8_t qos) const {
-        return v5_ ? codec::v5::publish_size(topic_name, payload_len, qos) : codec::publish_size(topic_name.size(), payload_len, qos);
+    std::size_t publish_size(std::string_view topic_name, std::size_t payload_len, std::uint8_t qos,
+        const codec::v5::PublishProperties& props = {}) const {
+        return v5_ ? codec::v5::publish_size(topic_name, payload_len, qos, props) : codec::publish_size(topic_name.size(), payload_len, qos);
     }
 
     std::size_t encode_publish(std::span<std::uint8_t> out, std::string_view topic_name, std::span<const std::uint8_t> payload,
-        std::uint8_t qos, bool retain, std::uint16_t packet_id) const {
-        return v5_ ? codec::v5::encode_publish(out, topic_name, payload, qos, retain, false, packet_id)
+        std::uint8_t qos, bool retain, std::uint16_t packet_id, const codec::v5::PublishProperties& props = {}) const {
+        return v5_ ? codec::v5::encode_publish(out, topic_name, payload, qos, retain, false, packet_id, props)
                    : codec::encode_publish(out, topic_name, payload, qos, retain, false, packet_id);
+    }
+
+    static codec::v5::PublishProperties to_properties(const PublishOptions& po) {
+        codec::v5::PublishProperties p;
+        if (po.payload_utf8)
+            p.payload_format = *po.payload_utf8 ? 1 : 0;
+        p.message_expiry = po.message_expiry;
+        p.content_type = po.content_type;
+        p.response_topic = po.response_topic;
+        p.correlation_data = po.correlation_data;
+        p.user_properties = po.user_properties;
+        return p;
+    }
+
+    static std::int64_t now_ms() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(clock::now().time_since_epoch()).count() + 1; // never 0
+    }
+    static std::uint32_t wall_seconds() {
+        return static_cast<std::uint32_t>(
+            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+    }
+
+    // The message just committed to `slot` expires `seconds` from now.
+    void set_expiry_locked(OutboundQueue::Index slot, std::uint32_t seconds) {
+        const auto offset = codec::v5::property_value_offset(queue_.encoded(slot), codec::v5::PropertyId::message_expiry_interval);
+        queue_.set_expiry(slot, offset, now_ms() + 1000 * std::int64_t { seconds });
     }
 
     void init_connect_v311() {
@@ -516,6 +637,7 @@ private:
             c.properties.receive_maximum = *opts_.receive_maximum;
         }
         c.properties.maximum_packet_size = static_cast<std::uint32_t>(std::min<std::size_t>(rx_cap_, 0xFFFF'FFFFu));
+        c.properties.topic_alias_maximum = opts_.topic_aliases_in;
         if (opts_.will) {
             const auto& w = *opts_.will;
             codec::v5::Will will;
@@ -556,10 +678,22 @@ private:
     bool drained_locked() const { return queue_.empty() && (!spool_ || spool_->empty()); }
 
     PublishResult publish_to_spool(std::unique_lock<std::mutex>& lock, std::string_view topic_name,
-        std::span<const std::uint8_t> payload, std::uint8_t qos, bool retain) {
+        std::span<const std::uint8_t> payload, std::uint8_t qos, bool retain, const codec::v5::PublishProperties& props) {
+        // Properties are stored encoded, except Message Expiry, which is
+        // stored as the time it expires (so it also counts down across a
+        // restart).
+        std::span<const std::uint8_t> blob;
+        std::uint32_t expires_at = 0;
+        if (v5_) {
+            auto rest = props;
+            rest.message_expiry.reset();
+            blob = { props_scratch_.get(), codec::v5::write_properties({ props_scratch_.get(), queue_.slot_size() }, rest) };
+            if (props.message_expiry)
+                expires_at = static_cast<std::uint32_t>(std::min<std::uint64_t>(std::uint64_t { wall_seconds() } + *props.message_expiry, 0xFFFF'FFFFu));
+        }
         PublishResult result = PublishResult::Queued;
         for (;;) {
-            switch (spool_->append(topic_name, payload, qos, retain)) {
+            switch (spool_->append(topic_name, payload, qos, retain, blob, expires_at)) {
             case FileSpool::Append::Ok:
                 return result;
             case FileSpool::Append::TooLarge:
@@ -586,7 +720,7 @@ private:
             case OverflowPolicy::Block:
                 if (io_.get_executor().running_in_this_thread())
                     return PublishResult::WouldDeadlock;
-                space_cv_.wait(lock, [&] { return spool_->can_append(topic_name.size(), payload.size()) || stopped_; });
+                space_cv_.wait(lock, [&] { return spool_->can_append(topic_name.size(), blob.size() + payload.size()) || stopped_; });
                 if (stopped_)
                     return PublishResult::Stopped;
                 continue;
@@ -604,6 +738,16 @@ private:
             const auto r = spool_->read_next();
             if (!r)
                 break;
+            std::optional<std::uint32_t> expiry;
+            if (r->expires_at != 0) {
+                const auto now = wall_seconds();
+                if (now >= r->expires_at) { // expired while spooled: never sent
+                    ++spool_expired_;
+                    spool_->release(r->seq);
+                    continue;
+                }
+                expiry = r->expires_at - now;
+            }
             OutboundQueue::Index slot {};
             queue_.reserve(false, ids_, slot);
             std::uint16_t packet_id = 0;
@@ -612,7 +756,10 @@ private:
                 spool_->release(r->seq);
                 break;
             }
-            const auto n = encode_publish(queue_.slot_data(slot), r->topic, r->payload, r->qos, r->retain, packet_id);
+            codec::v5::PublishProperties props;
+            props.message_expiry = expiry;
+            props.raw = r->properties;
+            const auto n = encode_publish(queue_.slot_data(slot), r->topic, r->payload, r->qos, r->retain, packet_id, props);
             if (n == 0) { // cannot happen: appended messages fit a slot
                 if (packet_id)
                     ids_.release(packet_id);
@@ -622,6 +769,8 @@ private:
             }
             const bool write_ahead = spool_->mode() == SpoolOptions::Mode::WriteAhead;
             queue_.commit(slot, n, r->qos, packet_id, write_ahead ? r->seq : 0);
+            if (expiry && v5_)
+                set_expiry_locked(slot, *expiry);
             moved = true;
         }
         if (moved && spool_->mode() == SpoolOptions::Mode::Overflow)
@@ -775,6 +924,7 @@ private:
             server_.topic_alias_maximum = c.topic_alias_maximum;
             server_.keep_alive = keep_alive_;
         }
+        reset_aliases(c.topic_alias_maximum);
         // Keep an assigned identifier to resume the session with.
         if (!c.assigned_client_identifier.empty() && c.assigned_client_identifier.size() <= assigned_id_.size()) {
             std::memcpy(assigned_id_.data(), c.assigned_client_identifier.data(), c.assigned_client_identifier.size());
@@ -877,6 +1027,87 @@ private:
 
     // ---- writing (io thread) ----------------------------------------------
 
+    // ---- topic aliases (MQTT 5, io thread) ---------------------------------
+
+    // The buffers that write the encoded PUBLISH `e` (batch entry k): e
+    // itself, or, with an outgoing topic alias, a rewritten header around
+    // e's own bytes. Returns how many (at most 4).
+    std::size_t publish_buffers(std::span<const std::uint8_t> e, std::size_t k, boost::asio::const_buffer* out) {
+        const auto whole = [&] {
+            out[0] = boost::asio::const_buffer { e.data(), e.size() };
+            return std::size_t { 1 };
+        };
+        if (alias_out_count_ == 0)
+            return whole();
+        const auto l = codec::v5::publish_layout(e);
+        if (!l || l->topic_length == 0 || l->topic_length > alias_len_)
+            return whole();
+        const std::string_view t { reinterpret_cast<const char*>(e.data() + l->header_length + 2), l->topic_length };
+        bool known = false;
+        const std::uint16_t alias = alias_for(t, known);
+
+        // [first byte][remaining length] [topic, or none][packet id]
+        // [properties length][topic alias][the rest of e: properties, payload]
+        const auto rest = e.subspan(l->properties_begin);
+        const std::uint32_t pl = l->properties_length + 3;
+        const std::size_t topic_field = 2 + (known ? 0 : l->topic_length);
+        const std::size_t rl = topic_field + l->packet_id_length + codec::varint_size(pl) + 3 + rest.size();
+        std::uint8_t* s = alias_scratch_.get() + k * alias_scratch_per_message;
+        std::uint8_t* w = s;
+        *w++ = e[0];
+        w += codec::write_varint(w, static_cast<std::uint32_t>(rl));
+        std::size_t n = 0;
+        if (known) { // the topic is replaced by the alias
+            *w++ = 0;
+            *w++ = 0;
+            for (std::size_t b = 0; b < l->packet_id_length; ++b)
+                *w++ = e[l->header_length + 2 + l->topic_length + b];
+        } else { // first use: the topic, and the alias to remember it by
+            out[n++] = boost::asio::const_buffer { s, static_cast<std::size_t>(w - s) };
+            out[n++] = boost::asio::const_buffer { e.data() + l->header_length, 2 + l->topic_length + l->packet_id_length };
+            s = w;
+        }
+        w += codec::write_varint(w, pl);
+        *w++ = static_cast<std::uint8_t>(codec::v5::PropertyId::topic_alias);
+        *w++ = static_cast<std::uint8_t>(alias >> 8);
+        *w++ = static_cast<std::uint8_t>(alias & 0xFFu);
+        out[n++] = boost::asio::const_buffer { s, static_cast<std::size_t>(w - s) };
+        out[n++] = boost::asio::const_buffer { rest.data(), rest.size() };
+        return n;
+    }
+
+    // Alias for topic t; known is set if the broker already has it (else
+    // this write establishes it, replacing the least recently used).
+    std::uint16_t alias_for(std::string_view t, bool& known) {
+        std::size_t victim = 0;
+        for (std::size_t a = 0; a < alias_out_count_; ++a) {
+            if (alias_out_len_[a] == t.size() && std::memcmp(alias_out_.get() + a * alias_len_, t.data(), t.size()) == 0) {
+                alias_out_used_[a] = ++alias_tick_;
+                known = true;
+                return static_cast<std::uint16_t>(a + 1);
+            }
+            if (alias_out_used_[a] < alias_out_used_[victim])
+                victim = a;
+        }
+        std::memcpy(alias_out_.get() + victim * alias_len_, t.data(), t.size());
+        alias_out_len_[victim] = static_cast<std::uint16_t>(t.size());
+        alias_out_used_[victim] = ++alias_tick_;
+        known = false;
+        return static_cast<std::uint16_t>(victim + 1);
+    }
+
+    // A new connection: neither side remembers any alias.
+    void reset_aliases(std::uint16_t server_topic_alias_maximum) {
+        alias_out_count_ = std::min<std::size_t>(opts_.topic_aliases_out, server_topic_alias_maximum);
+        for (std::size_t a = 0; a < opts_.topic_aliases_out; ++a) {
+            alias_out_len_[a] = 0;
+            alias_out_used_[a] = 0;
+        }
+        alias_tick_ = 0;
+        for (std::size_t a = 0; a < opts_.topic_aliases_in; ++a)
+            alias_in_len_[a] = 0;
+    }
+
     // What the broker allows (MQTT 5 CONNACK); no limits in 3.1.1.
     OutboundQueue::SendLimits send_limits_locked() const {
         OutboundQueue::SendLimits l;
@@ -885,6 +1116,7 @@ private:
             l.max_packet_size = server_.maximum_packet_size;
         l.max_qos = server_.maximum_qos;
         l.retain = server_.retain_available;
+        l.now_ms = now_ms();
         return l;
     }
 
@@ -905,13 +1137,13 @@ private:
                 topic_len = std::min(t.size(), topic_copy.size());
                 if (topic_len > 0)
                     std::memcpy(topic_copy.data(), t.data(), topic_len);
-                queue_.drop_pending_head(ids_);
+                queue_.drop_pending_head(ids_, reason);
                 after_release_locked(drained);
             }
             space_cv_.notify_all();
             if (drained)
                 drained_cv_.notify_all();
-            if (cb_.on_publish_refused)
+            if (reason != OutboundQueue::expired && cb_.on_publish_refused)
                 cb_.on_publish_refused({ topic_copy.data(), topic_len }, reason);
         }
     }
@@ -971,10 +1203,8 @@ private:
                 }
             }
             batch_n_ = queue_.take_for_write(batch_items_.get(), batch_cap_, opts_.max_write_batch_bytes, send_limits_locked());
-            for (std::size_t k = 0; k < batch_n_; ++k) {
-                const auto data = queue_.encoded(batch_items_[k]);
-                bufs_[nbufs++] = boost::asio::const_buffer { data.data(), data.size() };
-            }
+            for (std::size_t k = 0; k < batch_n_; ++k)
+                nbufs += publish_buffers(queue_.encoded(batch_items_[k]), k, &bufs_[nbufs]);
         }
 
         if (nbufs == 0) {
@@ -1230,17 +1460,36 @@ private:
         switch (h.type) {
         case PacketType::PUBLISH: {
             const auto p = v5::decode_publish(h.flags, body);
-            // No topic aliases were offered, so a PUBLISH must name its topic.
-            if (!p || p->qos > 1 || p->topic.empty()) {
+            if (!p || p->qos > 1) {
                 connection_lost(make_error_code(errc::protocol_error));
                 return;
+            }
+            std::string_view topic_name = p->topic;
+            if (p->topic_alias != 0) {
+                if (p->topic_alias > opts_.topic_aliases_in) { // more than we allowed
+                    connection_lost(reason_error(v5::reason::topic_alias_invalid, errc::protocol_error));
+                    return;
+                }
+                const std::size_t a = p->topic_alias - 1u;
+                char* stored = alias_in_.get() + a * alias_len_;
+                if (!topic_name.empty()) { // (re)defines the alias
+                    const bool fits = topic_name.size() <= alias_len_;
+                    if (fits)
+                        std::memcpy(stored, topic_name.data(), topic_name.size());
+                    alias_in_len_[a] = fits ? static_cast<std::uint16_t>(topic_name.size()) : 0;
+                } else if (alias_in_len_[a] == 0) { // never defined, or too long to keep
+                    connection_lost(reason_error(v5::reason::protocol_error, errc::protocol_error));
+                    return;
+                } else {
+                    topic_name = { stored, alias_in_len_[a] };
+                }
             }
             // QoS 1 messages not yet acknowledged, beyond what we allowed.
             if (p->qos == 1 && opts_.receive_maximum && acks_count_ + acks_writing_ >= *opts_.receive_maximum) {
                 connection_lost(reason_error(codec::v5::reason::receive_maximum_exceeded, errc::protocol_error));
                 return;
             }
-            deliver(p->topic, p->payload, p->qos, p->retain, p->dup, p->packet_id);
+            deliver(topic_name, p->payload, p->qos, p->retain, p->dup, p->packet_id, p->properties);
             break;
         }
         case PacketType::PUBACK: {
@@ -1294,9 +1543,9 @@ private:
 
     // A received PUBLISH, either version.
     void deliver(std::string_view topic_name, std::span<const std::uint8_t> payload, std::uint8_t qos, bool retain, bool dup,
-        std::uint16_t packet_id) {
+        std::uint16_t packet_id, codec::v5::Properties properties = {}) {
         received_.fetch_add(1, std::memory_order_relaxed);
-        Message m { topic_name, payload, qos, retain, dup, false, 0 };
+        Message m { topic_name, payload, qos, retain, dup, false, 0, properties };
         {
             std::lock_guard lock { mutex_ };
             m.matched = subs_.match(topic_name, m.tag);
@@ -1403,6 +1652,19 @@ private:
     ServerLimits server_;
     std::uint64_t publish_refused_ = 0;
     std::uint8_t last_publish_refusal_ = 0;
+    std::uint64_t spool_expired_ = 0;                 // Message Expiry passed while spooled
+    std::unique_ptr<std::uint8_t[]> props_scratch_;   // MQTT 5 with a spool: properties being stored
+    // MQTT 5 topic aliases (io thread)
+    static constexpr std::size_t alias_scratch_per_message = 32; // rewritten PUBLISH header
+    std::size_t alias_len_ = 0;
+    std::size_t alias_out_count_ = 0; // in use on this connection
+    std::uint64_t alias_tick_ = 0;
+    std::unique_ptr<std::uint8_t[]> alias_scratch_;
+    std::unique_ptr<char[]> alias_out_;
+    std::unique_ptr<std::uint16_t[]> alias_out_len_;
+    std::unique_ptr<std::uint64_t[]> alias_out_used_;
+    std::unique_ptr<char[]> alias_in_;
+    std::unique_ptr<std::uint16_t[]> alias_in_len_;
     std::uint64_t broker_disconnects_ = 0;
     std::uint8_t last_disconnect_reason_ = 0;
 

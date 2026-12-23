@@ -305,6 +305,14 @@ TEST_CASE("spool (write-ahead): no allocations while connected", "[integration][
     std::atomic<std::uint64_t> received { 0 };
     std::atomic<int> subacks { 0 };
     auto o = spooled(broker, "spool-alloc", d, SpoolOptions::Mode::WriteAhead);
+    // MQTT 5: with properties and Message Expiry, which the spool stores too.
+    const fusemqtt::codec::v5::UserProperty ups[] { { "k", "v" } };
+    PublishOptions po;
+    if (o.protocol == Protocol::V5) {
+        po.message_expiry = 600;
+        po.content_type = "application/octet-stream";
+        po.user_properties = ups;
+    }
     o.clean_session = true;
     o.spool.sync = SpoolOptions::Sync::Periodic;
     o.spool.sync_interval = 100ms; // exercise syncing during the run
@@ -319,7 +327,7 @@ TEST_CASE("spool (write-ahead): no allocations while connected", "[integration][
     const auto before = alloc_counter::snapshot();
     std::uint64_t ok = 0;
     for (std::uint64_t k = 0; k < N; ++k)
-        ok += c->publish("alloc/x", seq_payload(k), k % 2) == PublishResult::Queued;
+        ok += c->publish("alloc/x", seq_payload(k), static_cast<std::uint8_t>(k % 2), false, po) == PublishResult::Queued;
     const bool drained = c->wait_until_drained(30s);
     const bool all = wait_for([&] { return received.load() >= N; }, 30s);
     const auto after = alloc_counter::snapshot();

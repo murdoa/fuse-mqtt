@@ -328,3 +328,58 @@ TEST_CASE("v5 properties iterate in order and find the first", "[codec5]") {
     pos = 0;
     REQUIRE_FALSE(v5::read_properties(body, pos, v5::Context::ack));
 }
+
+TEST_CASE("codec5: stored properties re-encode identically, and properties are found in an encoded PUBLISH", "[codec5]") {
+    using namespace fusemqtt::codec::v5;
+    const UserProperty ups[] { { "a", "b" } };
+    PublishProperties p;
+    p.payload_format = 1;
+    p.message_expiry = 300;
+    p.content_type = "ct";
+    p.user_properties = ups;
+    std::uint8_t direct[128] {};
+    const std::string_view topic = "x/y";
+    const std::uint8_t payload[] { 1, 2, 3 };
+    const auto n = encode_publish(direct, topic, payload, 1, false, false, 7, p);
+    REQUIRE(n > 0);
+
+    // Message Expiry's value is found where it is, and can be rewritten.
+    const auto off = property_value_offset({ direct, n }, PropertyId::message_expiry_interval);
+    REQUIRE(off > 0);
+    REQUIRE(direct[off - 1] == 0x02);
+    REQUIRE(direct[off + 3] == 300 % 256);
+    REQUIRE(property_value_offset({ direct, n }, PropertyId::response_topic) == 0);
+
+    // Everything but the expiry, stored, then re-encoded with a new expiry
+    // in front: same properties.
+    auto rest = p;
+    rest.message_expiry.reset();
+    std::uint8_t blob[64] {};
+    const auto bn = write_properties(blob, rest);
+    REQUIRE(bn == properties_size(rest));
+    PublishProperties again;
+    again.message_expiry = 300;
+    again.raw = { blob, bn };
+    std::uint8_t re[128] {};
+    const auto rn = encode_publish(re, topic, payload, 1, false, false, 7, again);
+    REQUIRE(rn == n);
+    const auto a = decode_publish(direct[0] & 0x0F, std::span<const std::uint8_t> { direct + 2, n - 2 });
+    const auto b = decode_publish(re[0] & 0x0F, std::span<const std::uint8_t> { re + 2, rn - 2 });
+    REQUIRE(a);
+    REQUIRE(b);
+    for (auto id : { PropertyId::payload_format_indicator, PropertyId::message_expiry_interval, PropertyId::content_type }) {
+        REQUIRE(a->properties.find(id));
+        REQUIRE(b->properties.find(id));
+        REQUIRE(a->properties.find(id)->integer == b->properties.find(id)->integer);
+        REQUIRE(a->properties.find(id)->text == b->properties.find(id)->text);
+    }
+
+    // The layout of the encoded packet.
+    const auto l = publish_layout({ direct, n });
+    REQUIRE(l);
+    REQUIRE(l->header_length == 2);
+    REQUIRE(l->topic_length == 3);
+    REQUIRE(l->packet_id_length == 2);
+    REQUIRE(l->payload_offset == n - 3);
+    REQUIRE_FALSE(publish_layout({ direct, n - 1 })); // truncated
+}

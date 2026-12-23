@@ -308,10 +308,12 @@ TEST_CASE("MQTT 5: protocol violations by the broker drop the connection", "[int
     struct Case {
         const char* what;
         Bytes after_connack;
+        boost::system::error_code expected = make_error_code(errc::protocol_error);
     };
     const Case cases[] {
         { "AUTH without an authentication method", ScriptBroker::packet(0xF0, {}) },
-        { "a topic alias we never offered", ScriptBroker::packet(0x30, { 0, 0, 3, 0x23, 0, 1, 'x' }) },
+        { "a topic alias we never offered", ScriptBroker::packet(0x30, { 0, 0, 3, 0x23, 0, 1, 'x' }),
+            { 0x94, reason_category() } },
         { "a SUBACK for no SUBSCRIBE carrying two codes", ScriptBroker::packet(0x90, { 0, 9, 0, 0, 0 }) },
         { "a property not allowed in PUBLISH", ScriptBroker::packet(0x30, { 0, 1, 't', 5, 0x11, 0, 0, 0, 1 }) },
     };
@@ -329,7 +331,7 @@ TEST_CASE("MQTT 5: protocol violations by the broker drop the connection", "[int
         auto c = TcpClient::create(t.io, local_options(sb.port_str(), "scripted"), cb);
         c->start();
         REQUIRE(wait_for([&] { return errors.count.load() > 0; }));
-        REQUIRE(errors.get() == make_error_code(errc::protocol_error));
+        REQUIRE(errors.get() == k.expected);
         stop_client(c);
     }
 }

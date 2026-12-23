@@ -49,7 +49,12 @@ public:
         std::uint64_t unknown_acks = 0;
         std::uint64_t resent = 0;
         std::uint64_t dropped_by_limits = 0; // the broker's limits forbid sending them (MQTT 5)
+        std::uint64_t dropped_expired = 0;   // Message Expiry passed before they were sent (MQTT 5)
     };
+
+    // violation() result for a message whose Message Expiry has passed (not
+    // an MQTT reason code: nothing is sent or reported for it).
+    static constexpr std::uint8_t expired = 0xFF;
 
     // What the broker allows to be sent (MQTT 5 CONNACK; no limits in 3.1.1).
     struct SendLimits {
@@ -57,11 +62,14 @@ public:
         std::size_t max_packet_size = static_cast<std::size_t>(-1);   // Maximum Packet Size
         std::uint8_t max_qos = 2;                                      // Maximum QoS
         bool retain = true;                                            // Retain Available
+        std::int64_t now_ms = 0; // for Message Expiry: the clock set_expiry() deadlines are on (0: not checked)
     };
 
     // MQTT 5 reason code a message cannot be sent with under `l`, or 0.
     std::uint8_t violation(Index i, const SendLimits& l) const {
         const Meta& m = meta_[i];
+        if (m.expires_at != 0 && l.now_ms != 0 && l.now_ms >= m.expires_at)
+            return expired;
         if (m.len > l.max_packet_size)
             return 0x95; // packet too large
         if (m.qos > l.max_qos)
@@ -82,12 +90,24 @@ public:
         return v;
     }
 
-    // Drop the oldest pending message (one pending_head_violation named).
-    void drop_pending_head(PacketIds& ids) {
+    // Drop the oldest pending message, for the reason pending_head_violation
+    // gave.
+    void drop_pending_head(PacketIds& ids, std::uint8_t reason) {
         if (pending_.head == npos)
             return;
         drop(pending_, pending_.head, ids);
-        ++counters_.dropped_by_limits;
+        ++(reason == expired ? counters_.dropped_expired : counters_.dropped_by_limits);
+    }
+
+    // The committed message in slot i carries a Message Expiry Interval: its
+    // 4-byte value is at `offset` in the encoded packet, and it expires at
+    // `expires_at` (milliseconds, on the clock passed as SendLimits::now_ms).
+    // Each time it is written the value is rewritten to the time left.
+    void set_expiry(Index i, std::size_t offset, std::int64_t expires_at) {
+        if (offset == 0 || offset + 4 > meta_[i].len)
+            return;
+        meta_[i].expiry_offset = static_cast<std::uint32_t>(offset);
+        meta_[i].expires_at = expires_at;
     }
 
     // QoS 1 messages being written or awaiting PUBACK.
@@ -182,6 +202,15 @@ public:
             unlink(pending_, i);
             push_back(inflight_, i);
             meta_[i].state = State::Writing;
+            if (meta_[i].expiry_offset != 0 && limits.now_ms != 0) {
+                const auto left_ms = meta_[i].expires_at - limits.now_ms; // > 0: checked above
+                const auto left = static_cast<std::uint32_t>((left_ms + 999) / 1000);
+                std::uint8_t* v = storage_.get() + std::size_t { i } * slot_size_ + meta_[i].expiry_offset;
+                v[0] = static_cast<std::uint8_t>(left >> 24);
+                v[1] = static_cast<std::uint8_t>(left >> 16);
+                v[2] = static_cast<std::uint8_t>(left >> 8);
+                v[3] = static_cast<std::uint8_t>(left);
+            }
             bytes += meta_[i].len;
             out[n++] = i;
         }
@@ -295,6 +324,8 @@ public:
 private:
     struct Meta {
         std::uint64_t tag = 0;
+        std::int64_t expires_at = 0; // 0: no Message Expiry
+        std::uint32_t expiry_offset = 0;
         std::uint32_t len = 0;
         std::uint16_t packet_id = 0;
         std::uint8_t qos = 0;

@@ -140,6 +140,12 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     o.max_pending_acks = 3; // small, so read pausing is exercised
     o.reconnect_delay_min = std::chrono::milliseconds { 0 };
     o.reconnect_delay_max = std::chrono::milliseconds { 0 };
+    if (in.v5) { // topic aliases both ways, small so replacement and misuse are reached
+        o.topic_aliases_out = 2;
+        o.topic_aliases_in = 2;
+        o.topic_alias_length = 8;
+        o.receive_maximum = 4;
+    }
 
     std::uint64_t sink = 0;
     ClientCallbacks cb;
@@ -149,6 +155,9 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             sink += static_cast<unsigned char>(c);
         for (auto b : m.payload)
             sink += b;
+        for (const auto& p : m.properties)
+            sink += p.integer + p.text.size() + p.value.size() + p.data.size();
+        sink += m.content_type().value_or("").size() + m.message_expiry().value_or(0);
         check(topic::valid_name(m.topic) || m.topic.empty());
     };
     cb.on_suback = [&](std::uint64_t tag, std::string_view f, bool) { sink += tag + f.size(); };
@@ -170,6 +179,15 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     c->publish("a/b/c", "one", 1);
     c->publish("x", "two", 0);
     c->publish("a/b/c", "three", 1);
+    if (in.v5) {
+        const codec::v5::UserProperty ups[] { { "k", "v" } };
+        PublishOptions po;
+        po.message_expiry = 60;
+        po.content_type = "ct";
+        po.user_properties = ups;
+        c->publish("a/b/c", "four", 1, false, po);
+        c->publish("x", "five", 0, false, po);
+    }
     c->start();
 
     // Run until the input is used up, then stop. Bounded so a client that
