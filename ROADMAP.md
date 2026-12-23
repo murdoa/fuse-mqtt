@@ -376,10 +376,25 @@ These build on the adapter interface once it exists.
       exceptions, RTTI, threads or atomics); it found `string_view::substr`
       in topic matching (can throw), now replaced. A planted `<mutex>` and a
       planted `new` both fail it.
-- [ ] **C2 Session engine:** extract the protocol state machine from
+- [x] **C2 Session engine:** extract the protocol state machine from
       `client.hpp` into `core/session.hpp`, both protocol versions, with
       partial-write handling. Unit tests with scripted bytes and fake time;
       a session fuzzer replaces the client fuzzer's protocol coverage.
+      Done 2026-12-22: `core::Session<Lock>` holds connect/CONNACK, keep
+      alive, reconnect backoff, QoS 1 resend, subscription restore, PUBACK
+      batching with read pausing, oversize skipping, the MQTT 5 limits,
+      topic aliases both ways, Message Expiry and broker DISCONNECT. It
+      takes all its memory from one caller block (`memory_needed()`), does
+      no I/O (the adapter moves bytes through `read_space`/`received` and
+      `write_buffers`/`wrote`, any number of bytes at a time) and fires
+      `SessionEvents` with the lock released. `Lock` is `NullLock` on one
+      thread; the Linux client will pass `std::mutex`. `test_session.cpp`:
+      23 cases, 407 assertions (byte-at-a-time writes and reads, backoff
+      doubling, DUP resend, read pause, aliases, refusals, expiry, exact
+      memory). `fuzz_session` scripts operations, including well-formed
+      broker packets so SUBACK, PUBACK refusals and aliases are reached;
+      3M runs under ASan and UBSan clean, seed corpus committed. The
+      session passes the core-rules check.
 - [ ] **C3 Asio client on Session:** `Client<Transport>` rebuilt as an
       adapter; integration suite, soak, aarch64 and fuzzers pass;
       benchmark against 2.0 recorded.

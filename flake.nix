@@ -89,11 +89,12 @@
             ./fuzz/fuzz_codec -seed=1 -runs=2000000 corpus/codec
             ./fuzz/fuzz_client -seed=1 -runs=100000 corpus/client
             ./fuzz/fuzz_spool -seed=1 -runs=20000 corpus/spool
+            ./fuzz/fuzz_session -seed=1 -runs=500000 corpus/session
             runHook postCheck
           '';
           installPhase = ''
             mkdir -p $out/bin
-            cp fuzz/fuzz_codec fuzz/fuzz_client fuzz/fuzz_spool $out/bin/
+            cp fuzz/fuzz_codec fuzz/fuzz_client fuzz/fuzz_spool fuzz/fuzz_session $out/bin/
           '';
         };
       in {

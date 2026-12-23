@@ -9,6 +9,7 @@
 #include <fuse-mqtt/core/errors.hpp>
 #include <fuse-mqtt/core/outbound_queue.hpp>
 #include <fuse-mqtt/core/packet_ids.hpp>
+#include <fuse-mqtt/core/session.hpp>
 #include <fuse-mqtt/core/subscription_table.hpp>
 #include <fuse-mqtt/core/topic.hpp>
 #include <fuse-mqtt/core/wire.hpp>
@@ -95,4 +96,54 @@ extern "C" std::size_t core_rules_parts(const std::uint8_t* in, std::size_t n) {
     r += topic::matches("a/+", { reinterpret_cast<const char*>(in), n });
     r += static_cast<std::size_t>(core::connack_error(in[0]).code);
     return r;
+}
+
+namespace {
+struct Events final : core::SessionEvents {
+    std::size_t n = 0;
+    void on_message(const Message& m) override { n += m.payload.size(); }
+};
+core::Block<32 * 1024> session_block;
+}
+
+// The whole session, both protocols, driven with bytes from `in`.
+extern "C" std::size_t core_rules_session(const std::uint8_t* in, std::size_t n, int v5) {
+    core::SessionOptions o;
+    o.protocol = v5 ? Protocol::V5 : Protocol::V311;
+    o.client_id = "c";
+    o.outbound_slots = 8;
+    o.outbound_slot_size = 256;
+    o.receive_buffer_size = 1024;
+    o.topic_aliases_out = 4;
+    o.topic_aliases_in = 4;
+    Events ev;
+    core::NullLock lock;
+    if (core::Session<>::memory_needed(o) > sizeof session_block.bytes)
+        return 0;
+    core::Session<> s { o, session_block.span(), ev, lock };
+    if (s.error() != core::ConfigError::None)
+        return 0;
+    std::int64_t now = 1;
+    s.start(now);
+    if (s.take_connect_request())
+        s.transport_connected(now);
+    s.subscribe("a/#", 1, 3);
+    PublishOptions po;
+    po.message_expiry = 5;
+    s.publish("a/b", { in, n }, 1, false, po, now);
+    std::size_t r = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        for (auto b : s.write_buffers(now)) {
+            r += b.size;
+            s.wrote(b.size, now);
+        }
+        if (s.wants_read()) {
+            auto space = s.read_space();
+            space[0] = in[i];
+            s.received(1, now);
+        }
+        s.tick(now += 50);
+    }
+    s.stop(now);
+    return r + ev.n + s.stats_locked().received + static_cast<std::size_t>(s.next_deadline());
 }
