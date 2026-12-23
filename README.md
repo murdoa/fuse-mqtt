@@ -31,8 +31,10 @@ options.overflow = fusemqtt::OverflowPolicy::DropOldest;
 
 fusemqtt::ClientCallbacks callbacks;
 callbacks.on_message = [](const fusemqtt::Message& m) {
-    // m.topic and m.payload are views into the receive buffer,
-    // valid only during this call.
+    // m.topic (std::string_view), m.payload (std::span) and m.payload_view()
+    // (std::string_view) point into the receive buffer: no copy, no lock
+    // needed, valid until this call returns. Dispatch on m.tag, the number
+    // given to subscribe(), rather than comparing topic strings.
 };
 
 auto client = fusemqtt::TcpClient::create(io, options, callbacks);
@@ -99,6 +101,9 @@ bounded (`max_cached_bytes_per_class`, 64 KiB per class by default), and
 ## Threading
 
 - One thread runs the `io_context`. Callbacks run on that thread.
+- The views in a `Message` need no locking: the receive buffer is not written
+  while `on_message` runs (a test checks this while the callback publishes,
+  subscribes and stalls). Do not hand them to another thread; copy instead.
 - `publish`, `subscribe`, `unsubscribe`, `stats` and `stop` may be called from
   any thread.
 - `wait_until_drained` must not be called on the `io_context` thread.

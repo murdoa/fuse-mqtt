@@ -119,6 +119,66 @@ TEST_CASE("connect, publish and receive own messages", "[integration]") {
     stop_client(c);
 }
 
+TEST_CASE("message views stay intact for the whole callback, whatever it calls", "[integration][views]") {
+    // on_message gets views into the receive buffer. Nothing may write to
+    // that buffer until the callback returns, even if the callback publishes,
+    // subscribes, reads stats or takes long enough for more data to arrive.
+    // A small receive buffer makes the client reuse and compact it constantly.
+    REQUIRE_BROKER();
+    Broker broker;
+    IoThread t;
+    constexpr int N = 2000;
+    std::atomic<int> received { 0 };
+    std::atomic<int> damaged { 0 };
+    std::atomic<bool> connected { false };
+    std::shared_ptr<TcpClient> rx;
+    ClientCallbacks cb;
+    cb.on_connect = [&](bool) { connected = true; };
+    cb.on_message = [&](const Message& m) {
+        // Copy what was received, call into the client, wait, compare.
+        std::array<char, 128> topic {};
+        std::array<char, 128> payload {};
+        const auto tn = std::min(m.topic.size(), topic.size());
+        const auto pn = std::min(m.payload.size(), payload.size());
+        std::memcpy(topic.data(), m.topic.data(), tn);
+        std::memcpy(payload.data(), m.payload.data(), pn);
+        rx->publish("views/echo", m.payload_view(), 1);
+        rx->subscribe("views/unused", 0);
+        (void)rx->stats();
+        std::this_thread::sleep_for(50us); // let more packets reach the socket
+        if (std::memcmp(topic.data(), m.topic.data(), tn) != 0 || std::memcmp(payload.data(), m.payload.data(), pn) != 0
+            || m.payload_view().substr(0, m.topic.size()) != m.topic)
+            damaged.fetch_add(1);
+        received.fetch_add(1);
+    };
+    auto o = local_options(broker.port_str(), "views-rx");
+    o.receive_buffer_size = 256;
+    o.outbound_slots = 4096;
+    rx = TcpClient::create(t.io, o, cb);
+    rx->start();
+    REQUIRE(wait_for([&] { return connected.load(); }));
+    REQUIRE(rx->subscribe("views/in/#", 1) == SubscribeResult::Ok);
+    REQUIRE(wait_for([&] { return rx->active_subscriptions() == 1; }));
+
+    ClientCallbacks none;
+    auto txo = local_options(broker.port_str(), "views-tx");
+    txo.outbound_slots = N;
+    auto tx = TcpClient::create(t.io, txo, none);
+    tx->start();
+    for (int k = 0; k < N; ++k) {
+        // The payload starts with the topic, so a mix-up between messages shows.
+        const std::string topic = "views/in/" + std::to_string(k);
+        const std::string payload = topic + std::string(static_cast<std::size_t>(k % 60), char('a' + k % 26));
+        REQUIRE(tx->publish(topic, payload, static_cast<std::uint8_t>(k % 2)) == PublishResult::Queued);
+    }
+    const bool all_received = wait_for([&] { return received.load() == N; }, 60s);
+    REQUIRE(damaged.load() == 0);
+    REQUIRE(all_received);
+    REQUIRE(rx->wait_until_drained(10s));
+    stop_client(tx);
+    stop_client(rx);
+}
+
 TEST_CASE("no heap allocations after connect", "[integration][alloc]") {
     REQUIRE_BROKER();
     Broker broker;

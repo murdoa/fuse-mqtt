@@ -113,9 +113,15 @@ inline bool queued(PublishResult r) {
 
 enum class SubscribeResult { Ok, InvalidFilter, TooLong, Full, NotFound, Stopped };
 
+// A received message, passed to on_message. topic and payload are views into
+// the client's receive buffer: nothing is copied, and no lock is needed,
+// because on_message runs on the io thread and nothing writes to the buffer
+// until it returns (calling publish, subscribe, stats or stop from inside it
+// is safe; they only post work to the io thread). After it returns the views
+// are invalid: copy whatever must be kept, into storage of your own.
 struct Message {
     std::string_view topic;
-    std::span<const std::uint8_t> payload; // valid only during the callback
+    std::span<const std::uint8_t> payload; // valid only during the callback; see payload_view()
     std::uint8_t qos;
     bool retain;
     bool dup;
