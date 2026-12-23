@@ -307,3 +307,71 @@ Fusion structs keyed by property identifier. The codec API is unchanged.
   noise. 0 allocations per message, every message delivered.
 - Integration suite (both protocols, zero allocations, TLS with the pool,
   spool) and `nix flake check` pass.
+
+## Goal: MCU-ready core (fuse-mqtt 3.0)
+
+Agreed 2026-12-22. Split the library into a **core** that runs anywhere,
+including a microcontroller with no OS, and **adapters** that connect it to a
+platform. The Linux client keeps its API, its guarantees and its speed; the
+core gains a second home on bare-metal and RTOS targets. Packets stay
+serialized with Boost.Fusion (`wire.hpp`).
+
+### Definition of done
+
+1. **Core rules.** Everything under `include/fuse-mqtt/core/` (codecs, wire
+   layer, topic matching, packet ids, outbound queue, subscription table,
+   session engine) builds with `-fno-exceptions -fno-rtti`, uses no heap at
+   all (memory is a compile-time capacity or a buffer the caller hands in),
+   no threads, mutexes or atomics, no `std::string` or `std::function`, and
+   no headers from Asio, OpenSSL or POSIX. Boost is limited to Fusion. Errors
+   are the library's own enum. A test compiles every core header under these
+   flags and fails on any forbidden include.
+2. **Session engine.** The MQTT logic now in `client.hpp` (connect, keep
+   alive, QoS 1 resend and acks, subscriptions and restore, flow control,
+   topic aliases, message expiry, both protocol versions) moves into a
+   `Session` that does no I/O. It takes received bytes, the time, connection
+   up/down and the caller's publish/subscribe calls, and gives back buffers
+   to write, the next timer deadline and events. It handles partial writes
+   (the stack accepts N bytes of a batch) and keeps write batching and
+   scatter-gather. Unit-tested with scripted bytes and fake time; fuzzed.
+3. **Linux client unchanged.** `Client<Transport>` is a thin Asio adapter on
+   `Session` with the same public API. The whole integration suite passes for
+   3.1.1 and 5 (zero allocations, TLS with the pool, spool, broker kill and
+   restart, bad links, soak), and the benchmark shows no slowdown against
+   2.0 (median of alternating runs).
+4. **Builds for an MCU.** A `nix flake check` target cross-compiles the core
+   and a small example with `arm-none-eabi-gcc` for Cortex-M4 (`-Os`,
+   `-fno-exceptions -fno-rtti`, newlib-nano), links it, and records flash and
+   RAM use in the README. MQTT 5 can be compiled out to save flash, and the
+   size table shows both.
+5. **32-bit clean.** The core's unit tests and the Session tests also run on
+   32-bit ARM (armv7 under qemu), where `size_t` is 32 bits.
+6. **A second adapter.** A plain-sockets adapter with no Asio (blocking or
+   `poll()`, single thread, the API lwIP and Zephyr sockets also offer)
+   drives `Session` and passes a core subset of the integration tests
+   against mosquitto: connect, publish and subscribe at QoS 0 and 1, broker
+   restart with QoS 1 resend, keep alive, zero allocations.
+
+Out of scope unless asked for: a vendor SDK port (ESP-IDF, STM32Cube, Zephyr
+module), TLS on the MCU (mbedTLS adapter), a flash-backed spool, MQTT-SN.
+These build on the adapter interface once it exists.
+
+### Milestones
+
+- [ ] **C1 Core cleanup:** move the platform-free headers to `core/`;
+      constructors no longer throw (checked construction with an error
+      result); caller-provided or fixed-capacity memory; own error enum (the
+      Asio client maps it to `error_code`); the core-rules compile test.
+- [ ] **C2 Session engine:** extract the protocol state machine from
+      `client.hpp` into `core/session.hpp`, both protocol versions, with
+      partial-write handling. Unit tests with scripted bytes and fake time;
+      a session fuzzer replaces the client fuzzer's protocol coverage.
+- [ ] **C3 Asio client on Session:** `Client<Transport>` rebuilt as an
+      adapter; integration suite, soak, aarch64 and fuzzers pass;
+      benchmark against 2.0 recorded.
+- [ ] **C4 MCU build:** arm-none-eabi Cortex-M4 cross-build in the flake,
+      example firmware linked, flash and RAM table (with and without MQTT 5);
+      armv7 qemu run of the core and Session tests.
+- [ ] **C5 Sockets adapter:** non-Asio adapter and its integration tests
+      against mosquitto, including zero allocations; README section on
+      porting the core to a new platform.
