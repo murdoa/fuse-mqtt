@@ -1,7 +1,10 @@
 # fuse-mqtt
 
 An MQTT 3.1.1 and MQTT 5 client for long-running devices, built on
-Boost.Asio. It publishes and subscribes at QoS 0 and 1.
+Boost.Asio. It publishes and subscribes at QoS 0 and 1. Its protocol core has
+no heap, exceptions, threads or OS dependencies, and also runs on
+microcontrollers (see [The core: microcontrollers and other
+platforms](#the-core-microcontrollers-and-other-platforms)).
 
 All of its memory is allocated when the client is created. Once connected it
 makes no heap allocations, and its memory use does not grow, however long the
@@ -14,7 +17,7 @@ broker, including broker crashes and a degraded network link. See
 for a comparison with Boost.MQTT5.
 
 Not supported: QoS 2, MQTT 5 enhanced authentication (AUTH), subscription
-identifiers, WebSockets, and platforms without an OS.
+identifiers, WebSockets, and TLS on microcontrollers.
 
 ## Example
 
@@ -236,9 +239,86 @@ What changes when it is on:
 
 `stats()` reports how much is spooled, recovered and dropped.
 
+## The core: microcontrollers and other platforms
+
+Everything MQTT is in `include/fuse-mqtt/core/`: the codecs, topic matching,
+the outbound queue, the subscription table and `core::Session`, the protocol
+engine (connect, keep alive, reconnect backoff, QoS 1 resend, subscription
+restore, the broker's MQTT 5 limits, topic aliases, Message Expiry). The core
+does no I/O and has no heap, exceptions, RTTI, threads, atomics or platform
+headers; the only Boost it uses is Fusion. The `fuse_mqtt_core_rules` test
+checks this: it rejects any other include and any heap, exception, RTTI or
+thread symbol in a `-fno-exceptions -fno-rtti` build of every core part.
+
+`Client` is the Session driven by Boost.Asio. Two other drivers come with the
+library:
+
+- `SocketClient` (`sockets.hpp`): POSIX sockets and `poll()` on one thread,
+  no Asio. It passes the integration tests that matter for an adapter
+  (QoS 0 and 1, broker restart with QoS 1 resend, keep alive, reconnecting,
+  no allocations after connect), for both protocols.
+- `ports/cortex-m4/`: example firmware for a Cortex-M4 with no OS, built with
+  `arm-none-eabi-gcc` and newlib-nano (`nix build .#cortex-m4`).
+
+The session needs one block of memory, which it measures for you:
+
+```cpp
+#include <fuse-mqtt/core/session.hpp>
+using namespace fusemqtt;
+
+struct App final : core::SessionEvents {          // results, on your thread
+    void on_message(const Message& m) override { /* m.topic, m.payload */ }
+};
+
+core::SessionOptions o;                           // strings are views
+o.client_id = "sensor-1";
+o.outbound_slots = 8;
+o.outbound_slot_size = 256;
+// core::Session<>::memory_needed(o) bytes, aligned to core::max_align:
+core::Block<4608> memory;
+App app;
+core::NullLock lock;                              // one thread
+core::Session<> session { o, memory.span(), app, lock };
+```
+
+Then a loop moves bytes and time between it and your connection:
+
+| The session asks | You do |
+|---|---|
+| `take_connect_request()` is true | open a TCP connection; then `transport_connected(now)`, or `transport_closed(now)` if it failed |
+| `wants_read()` | receive into `read_space()`, then `received(n, now)` |
+| `write_buffers(now)` is not empty | send them (any number of bytes), then `wrote(n, now)` |
+| `epoch()` changed | close the connection |
+| — | `tick(now)` every 100 ms or at `next_deadline()` |
+
+and `transport_closed(now)` whenever the connection fails. `now` is
+milliseconds on a monotonic clock. Publish and subscribe with
+`session.publish(...)` and `session.subscribe(...)`. That is the whole
+port: `ports/cortex-m4/main.cpp` does it against a board's non-blocking socket
+calls (`board.hpp`: lwIP, a modem's AT sockets or a vendor SDK provide them),
+and `sockets.hpp` does it with POSIX.
+
+### Size on a Cortex-M4
+
+The example firmware (`-Os`, newlib-nano, an STM32F407 linker script), minus
+a baseline with no MQTT:
+
+| | Flash | RAM |
+|---|--:|--:|
+| fuse-mqtt, MQTT 3.1.1 only (`FUSE_MQTT_CORE_V5=0`) | 12,428 B | 13,828 B |
+| fuse-mqtt, MQTT 3.1.1 and 5 | 25,836 B | 13,828 B |
+
+RAM is the session (9,192 B, of which 8 KiB is the packet id map: ids go
+round all 65,535 values so a late acknowledgement never matches a newer
+message) and its block: 4,608 B for 8 outbound slots of 256 bytes, a
+1 KiB receive buffer and 4 subscriptions. The block grows with those
+options; `memory_needed()` gives the exact figure. `FUSE_MQTT_CORE_V5=0`
+compiles MQTT 5 out. The core's tests also run on 32-bit ARM under qemu
+(`nix build .#core-armv7`).
+
 ## How packets are encoded
 
-Packets are serialized with Boost.Fusion (`include/fuse-mqtt/wire.hpp`).
+Packets are serialized with Boost.Fusion (`include/fuse-mqtt/core/wire.hpp`).
 Each packet body is a struct of views adapted with `BOOST_FUSION_ADAPT_STRUCT`,
 listing its fields in wire order:
 
@@ -255,7 +335,7 @@ One generic walk counts the bytes, writes them, or reads them back as views
 into the received packet, so nothing is copied or allocated. MQTT 5 property
 sets (`PublishProperties`, `ConnectProperties`, the decoded `Connack`) are
 associative Fusion structs keyed by property identifier: the property table
-in `codec5.hpp` gives each one's wire type, writing skips what is not set, and
+in `core/codec5.hpp` gives each one's wire type, writing skips what is not set, and
 decoding stores each received property in the member with its key.
 
 ## Using it in a project
@@ -289,6 +369,8 @@ inputs.fuse-mqtt.url = "path:/path/to/fuse-mqtt";
 ```sh
 nix build          # builds and runs every test, including against mosquitto
 nix build .#aarch64  # cross-compiles for aarch64 and runs the tests under qemu
+nix build .#core-armv7  # the core's tests on 32-bit ARM, under qemu
+nix build .#cortex-m4   # the Cortex-M4 example firmware; result/sizes.md
 nix flake check    # also builds examples/consumer both ways
 nix develop        # shell with compilers, Boost, Catch2, mosquitto
 ```
@@ -301,8 +383,9 @@ cmake --build build
 ctest --test-dir build   # integration tests need mosquitto on PATH
 ```
 
-Other options: `FUSE_MQTT_BUILD_APP`, `FUSE_MQTT_BUILD_BENCHMARK`, and
-`ENABLE_SANITIZER_ADDRESS` / `ENABLE_SANITIZER_UNDEFINED_BEHAVIOR`.
+Other options: `FUSE_MQTT_BUILD_APP`, `FUSE_MQTT_BUILD_BENCHMARK`,
+`FUSE_MQTT_CORE_ONLY` (the core and its tests alone: no Asio, OpenSSL or
+threads), and `ENABLE_SANITIZER_ADDRESS` / `ENABLE_SANITIZER_UNDEFINED_BEHAVIOR`.
 
 CTest runs the integration binaries twice: once with MQTT 3.1.1 and once with
 MQTT 5. To run them directly, set `FUSE_MQTT_PROTOCOL=5`, or 311 for MQTT
@@ -311,6 +394,7 @@ MQTT 5. To run them directly, set `FUSE_MQTT_PROTOCOL=5`, or 311 for MQTT
 Soak test (hidden from the default run): `FUSE_MQTT_SOAK_SECONDS=3600
 fuse_mqtt_integration_tests '[soak]'`.
 
-Fuzzing (Clang): `nix build .#fuzz` builds and briefly runs both fuzzers; for
+Fuzzing (Clang): `nix build .#fuzz` builds and briefly runs the four fuzzers
+(codec, client, spool, session); for
 a longer run, `result/bin/fuzz_client -max_total_time=3600 corpus-dir
 fuzz/corpus/client`. See `fuzz/CMakeLists.txt`.

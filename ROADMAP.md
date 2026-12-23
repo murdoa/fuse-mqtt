@@ -395,12 +395,45 @@ These build on the adapter interface once it exists.
       broker packets so SUBACK, PUBACK refusals and aliases are reached;
       3M runs under ASan and UBSan clean, seed corpus committed. The
       session passes the core-rules check.
-- [ ] **C3 Asio client on Session:** `Client<Transport>` rebuilt as an
+- [x] **C3 Asio client on Session:** `Client<Transport>` rebuilt as an
       adapter; integration suite, soak, aarch64 and fuzzers pass;
       benchmark against 2.0 recorded.
-- [ ] **C4 MCU build:** arm-none-eabi Cortex-M4 cross-build in the flake,
+      Done 2026-12-22: `client.hpp` drives `core::Session<std::mutex>`
+      (824 lines, from 1,741): Asio connect, read, write and a 100 ms
+      timer, a generation counter for operations outliving a connection,
+      condition variables for `Block` and `wait_until_drained`, the disk
+      spool as the session's `Backlog`. Same public API, options, stats,
+      callbacks and exception messages; `Message`, `PublishOptions` and the
+      result enums moved to `core/types.hpp`. The integration suite passes
+      for 3.1.1 and 5 unchanged (zero allocations, TLS with the pool, spool,
+      broker kill and restart, bad links), soak 2 x 120 s clean, the four
+      fuzzers clean (client 100k, session 500k runs). Benchmark against 2.0
+      in BENCHMARKS.md: no slowdown (medians 1.00 to 1.27 of 2.0's), 0
+      allocations per message.
+- [x] **C4 MCU build:** arm-none-eabi Cortex-M4 cross-build in the flake,
       example firmware linked, flash and RAM table (with and without MQTT 5);
       armv7 qemu run of the core and Session tests.
-- [ ] **C5 Sockets adapter:** non-Asio adapter and its integration tests
+      Done 2026-12-22: `ports/cortex-m4/` (startup, STM32F407 linker
+      script, board hooks with weak stubs, a main loop driving the session)
+      builds with Arm's toolchain 15.3 and newlib-nano as `.#cortex-m4`:
+      12,428 B flash for 3.1.1 only (`FUSE_MQTT_CORE_V5=0` compiles MQTT 5
+      out), 25,836 B with MQTT 5, 13,828 B RAM (session 9,192 B, 8 KiB of it
+      the packet id map; block 4,608 B). The firmware holds no heap,
+      exception or thread symbols. `.#core-armv7` builds the core's tests
+      (`FUSE_MQTT_CORE_ONLY`) for armv7l and runs them under qemu-arm: 71
+      cases, 66,414 assertions, and the core rules. It found two casts that
+      are useless where `size_t` is 32 bits and an alignment-increasing
+      cast in the arena, now fixed. Not done: shrinking the packet id map
+      (it guards against a late PUBACK matching a newer message).
+- [x] **C5 Sockets adapter:** non-Asio adapter and its integration tests
       against mosquitto, including zero allocations; README section on
       porting the core to a new platform.
+      Done 2026-12-22: `sockets.hpp`, `SocketClient`: POSIX sockets and
+      `poll()` on one thread, non-blocking connect trying each resolved
+      address, `sendmsg` scatter-gather, partial writes. Its integration
+      tests pass for 3.1.1 and 5: QoS 0 and 1 to itself, no heap
+      allocations after connect (20,000 messages, malloc-level count),
+      QoS 1 across a broker restart (all 2,000 delivered), reconnecting
+      while the broker is down, keep alive on an idle connection (fails
+      with pings disabled). README: "The core: microcontrollers and other
+      platforms", with the porting loop and the size table.

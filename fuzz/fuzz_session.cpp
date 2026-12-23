@@ -220,8 +220,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
                 po.content_type = ct;
             }
             const auto r = s.publish(t, payload, in.ConsumeIntegralInRange<std::uint8_t>(0, 2), in.ConsumeBool(), po, now);
-            if (s.stopped_locked())
-                check(r == PublishResult::Stopped);
+            if (s.stopped_locked()) // validation errors come first; nothing is queued
+                check(!queued(r));
             break;
         }
         case 7: { // subscribe / unsubscribe

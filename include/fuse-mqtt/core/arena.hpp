@@ -22,6 +22,14 @@
 
 namespace fusemqtt::core {
 
+// A narrowing conversion the caller has checked. A template, so it is not
+// a "useless cast" where the types happen to match (size_t is uint32_t on
+// 32-bit targets).
+template <typename To, typename From>
+constexpr To narrow(From v) {
+    return static_cast<To>(v);
+}
+
 // Alignment a block must have: enough for every type the core places in it.
 inline constexpr std::size_t max_align = alignof(std::max_align_t);
 
@@ -63,7 +71,7 @@ public:
             ok_ = false;
             return nullptr;
         }
-        T* p = reinterpret_cast<T*>(base_ + at);
+        T* p = static_cast<T*>(static_cast<void*>(base_ + at)); // aligned for T: `at` was rounded up
         for (std::size_t i = 0; i < n; ++i)
             ::new (static_cast<void*>(p + i)) T();
         used_ = at + bytes;

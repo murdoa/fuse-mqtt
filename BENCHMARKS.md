@@ -222,3 +222,26 @@ column shows drops (see below).
   - Over TLS without the pool, the only allocations are OpenSSL's own record
     layer, as in 3.1.1. With the pool, there are none.
   - Boost.MQTT5 makes 13–26 allocations per message.
+
+## 3.0 against 2.0
+
+3.0 moved the protocol into `core::Session` and made `Client` an Asio driver
+of it. To check that this cost nothing, the 2.0 client (commit `0f40ef4`)
+and the 3.0 client ran alternately, 5 runs each, 100,000 messages of 64
+bytes, plain TCP, mosquitto on loopback, run 2026-12-22. Median, with all
+five runs in brackets:
+
+| Test | 2.0 msgs/s | 3.0 msgs/s | 3.0 / 2.0 |
+|------|-----------:|-----------:|----------:|
+| QoS 0, MQTT 3.1.1 | 437,096 (336k–612k) | 441,939 (423k–642k) | 1.01 |
+| QoS 0, MQTT 5 | 382,054 (336k–408k) | 487,060 (438k–630k) | 1.27 |
+| QoS 1, MQTT 3.1.1 | 68,882 (50k–81k) | 74,545 (69k–83k) | 1.08 |
+| QoS 1, MQTT 5 | 70,453 (65k–77k) | 70,595 (64k–75k) | 1.00 |
+
+- No slowdown: every median is at or above 2.0's. The ranges overlap, so
+  the gains are within noise, not a speed-up.
+- Allocations per message: 0 in both, in every test, including the outage.
+- Fixed footprint for the benchmark's options, allocated once at
+  construction: 699.1 KiB in 3.0 against 696.5 KiB in 2.0.
+- These QoS 1 rates are lower than in the tables above on the same machine:
+  the machine was busier. Only the alternating comparison counts here.

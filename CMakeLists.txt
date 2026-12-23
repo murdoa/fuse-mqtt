@@ -10,6 +10,11 @@ option(FUSE_MQTT_BUILD_APP "Build the example app" OFF)
 option(FUSE_MQTT_BUILD_BENCHMARK "Build the Boost.MQTT5 comparison benchmark" OFF)
 option(FUSE_MQTT_BUILD_FUZZERS "Build libFuzzer targets (requires Clang)" OFF)
 option(FUSE_MQTT_INSTALL "Generate install rules" ${PROJECT_IS_TOP_LEVEL})
+# The platform-free core only (include/fuse-mqtt/core/, Boost.Fusion headers),
+# and with FUSE_MQTT_ENABLE_TESTING its tests: for targets without Asio,
+# OpenSSL or threads, e.g. an emulated 32-bit ARM.
+option(FUSE_MQTT_CORE_ONLY "Only the core and its tests" OFF)
+set(FUSE_MQTT_BOOST_INCLUDE_DIR "" CACHE PATH "Core only: Boost headers to use instead of find_package(Boost)")
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -18,12 +23,21 @@ include(CMakePackageConfigHelpers)
 if(POLICY CMP0167)
   cmake_policy(SET CMP0167 NEW) # use BoostConfig.cmake
 endif()
-find_package(Boost 1.79 REQUIRED)
-if(APPLE AND NOT OPENSSL_ROOT_DIR AND EXISTS "/opt/homebrew/opt/openssl/")
+if(FUSE_MQTT_CORE_ONLY AND FUSE_MQTT_BOOST_INCLUDE_DIR)
+  add_library(Boost::headers INTERFACE IMPORTED)
+  set_target_properties(Boost::headers PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${FUSE_MQTT_BOOST_INCLUDE_DIR}")
+else()
+  find_package(Boost 1.79 REQUIRED)
+endif()
+if(FUSE_MQTT_CORE_ONLY)
+  # nothing else
+elseif(APPLE AND NOT OPENSSL_ROOT_DIR AND EXISTS "/opt/homebrew/opt/openssl/")
   set(OPENSSL_ROOT_DIR "/opt/homebrew/opt/openssl/")
 endif()
-find_package(OpenSSL REQUIRED)
-find_package(Threads REQUIRED)
+if(NOT FUSE_MQTT_CORE_ONLY)
+  find_package(OpenSSL REQUIRED)
+  find_package(Threads REQUIRED)
+endif()
 
 # ---- the library (header-only) --------------------------------------------------
 add_library(fuse_mqtt INTERFACE)
@@ -33,7 +47,11 @@ target_compile_features(fuse_mqtt INTERFACE cxx_std_20)
 target_include_directories(fuse_mqtt INTERFACE
   $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
-target_link_libraries(fuse_mqtt INTERFACE Boost::headers OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
+if(FUSE_MQTT_CORE_ONLY)
+  target_link_libraries(fuse_mqtt INTERFACE Boost::headers)
+else()
+  target_link_libraries(fuse_mqtt INTERFACE Boost::headers OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
+endif()
 
 if(FUSE_MQTT_INSTALL)
   install(TARGETS fuse_mqtt EXPORT fuse_mqttTargets)

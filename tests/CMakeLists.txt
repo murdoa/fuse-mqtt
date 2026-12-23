@@ -6,12 +6,23 @@ ADD_LIB(LIB_ID          Catch2::Catch2
         GIT_REPOSITORY  https://github.com/catchorg/Catch2.git
         GIT_TAG         b9baae6d938133ff2fdc938053e88ccf51dd3afe)
 
+# The core's tests alone: no Asio, OpenSSL or threads (FUSE_MQTT_CORE_ONLY).
+set(CORE_TEST_SOURCES test_arena.cpp test_codec.cpp test_codec5.cpp test_wire.cpp test_topic.cpp
+    test_outbound_queue.cpp test_subscription_table.cpp test_session.cpp)
+if(FUSE_MQTT_CORE_ONLY)
+  add_executable(fuse_mqtt_core_tests ${CORE_TEST_SOURCES})
+  target_link_libraries(fuse_mqtt_core_tests PRIVATE fuse_mqtt_warnings fuse_mqtt_options Catch2::Catch2WithMain fuse_mqtt::fuse_mqtt)
+  add_test(NAME fuse_mqtt_core_tests COMMAND fuse_mqtt_core_tests)
+endif()
+
 # Unit tests: everything outside integration/
 file(GLOB_RECURSE TEST_SOURCES CONFIGURE_DEPENDS "*.cpp")
 list(FILTER TEST_SOURCES EXCLUDE REGEX "/integration/|/core_rules/")
-add_executable(fuse_mqtt_tests ${TEST_SOURCES})
-target_link_libraries(fuse_mqtt_tests PRIVATE fuse_mqtt_warnings fuse_mqtt_options Catch2::Catch2WithMain fuse_mqtt::fuse_mqtt)
-add_test(NAME fuse_mqtt_tests COMMAND fuse_mqtt_tests)
+if(NOT FUSE_MQTT_CORE_ONLY)
+  add_executable(fuse_mqtt_tests ${TEST_SOURCES})
+  target_link_libraries(fuse_mqtt_tests PRIVATE fuse_mqtt_warnings fuse_mqtt_options Catch2::Catch2WithMain fuse_mqtt::fuse_mqtt)
+  add_test(NAME fuse_mqtt_tests COMMAND fuse_mqtt_tests)
+endif()
 
 # The core's rules (MCU-ready: no heap, exceptions, RTTI, threads or platform
 # headers): core_rules.cpp uses every core part and is built the way a
@@ -25,6 +36,10 @@ add_test(NAME fuse_mqtt_core_rules
   COMMAND ${CMAKE_COMMAND} "-DCORE_DIR=${PROJECT_SOURCE_DIR}/include/fuse-mqtt/core" "-DNM=${CMAKE_NM}"
           "-DOBJECTS=$<JOIN:$<TARGET_OBJECTS:fuse_mqtt_core_rules>,,>"
           -P "${CMAKE_CURRENT_SOURCE_DIR}/core_rules/check_core.cmake")
+
+if(FUSE_MQTT_CORE_ONLY)
+  return()
+endif()
 
 # Integration tests: run against a real mosquitto, and replace global
 # operator new to count allocations, so they live in their own binary.

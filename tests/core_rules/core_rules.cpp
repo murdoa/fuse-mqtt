@@ -92,7 +92,7 @@ extern "C" std::size_t core_rules_parts(const std::uint8_t* in, std::size_t n) {
     r += q.topic_of(1).size();
     r += t.subscribe({ reinterpret_cast<const char*>(in), n }, 1, 7) == core::SubscriptionTable::Result::Ok;
     std::uint64_t tag = 0;
-    r += t.match("a/b", tag) + tag;
+    r += t.match("a/b", tag) + static_cast<std::size_t>(tag);
     r += topic::matches("a/+", { reinterpret_cast<const char*>(in), n });
     r += static_cast<std::size_t>(core::connack_error(in[0]).code);
     return r;
@@ -145,5 +145,5 @@ extern "C" std::size_t core_rules_session(const std::uint8_t* in, std::size_t n,
         s.tick(now += 50);
     }
     s.stop(now);
-    return r + ev.n + s.stats_locked().received + static_cast<std::size_t>(s.next_deadline());
+    return r + ev.n + static_cast<std::size_t>(s.stats_locked().received) + static_cast<std::size_t>(s.next_deadline());
 }

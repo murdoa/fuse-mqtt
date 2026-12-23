@@ -89,7 +89,7 @@ public:
                 return Result::Full;
             std::memcpy(filters_ + std::size_t { i } * max_len_, f.data(), f.size());
             entries_[i] = Entry {};
-            entries_[i].len = static_cast<std::uint32_t>(f.size());
+            entries_[i].len = narrow<std::uint32_t>(f.size());
         }
         Entry& e = entries_[i];
         e.qos = qos;

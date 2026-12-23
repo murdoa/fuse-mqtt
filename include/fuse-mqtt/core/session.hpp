@@ -56,7 +56,15 @@
 #include "topic.hpp"
 #include "types.hpp"
 
+// FUSE_MQTT_CORE_V5=0 builds the session for MQTT 3.1.1 only: the MQTT 5
+// code is compiled out (smaller firmware), and Protocol::V5 is refused.
+#ifndef FUSE_MQTT_CORE_V5
+#define FUSE_MQTT_CORE_V5 1
+#endif
+
 namespace fusemqtt::core {
+
+inline constexpr bool with_v5 = FUSE_MQTT_CORE_V5 != 0;
 
 // A lock for a session used from one thread only.
 struct NullLock {
@@ -136,6 +144,7 @@ enum class ConfigError {
     TopicAliasLengthTooLarge,
     ConnectTooLong,  // CONNECT fields too long to encode
     InvalidSizes,    // outbound slots or subscription table out of range
+    V5NotBuilt,      // Protocol::V5 with FUSE_MQTT_CORE_V5=0
     OutOfMemory,     // the block is smaller than memory_needed()
 };
 
@@ -149,6 +158,7 @@ inline const char* message(ConfigError e) {
     case ConfigError::ConnectTooLong: return "CONNECT fields too long";
     case ConfigError::InvalidSizes: return "outbound slots or subscription sizes out of range";
     case ConfigError::OutOfMemory: return "memory block too small";
+    case ConfigError::V5NotBuilt: return "MQTT 5 not built (FUSE_MQTT_CORE_V5=0)";
     }
     return "unknown";
 }
@@ -233,6 +243,8 @@ public:
 
     static ConfigError check(const SessionOptions& o) {
         const bool v5 = o.protocol == Protocol::V5;
+        if (v5 && !with_v5)
+            return ConfigError::V5NotBuilt;
         if (o.client_id.empty() && !o.clean_session && !v5)
             return ConfigError::EmptyClientIdNeedsCleanSession;
         if (o.will && !topic::valid_name(o.will->topic))
@@ -292,7 +304,9 @@ public:
 
     ConfigError error() const { return error_; }
     const SessionOptions& options() const { return opts_; }
-    bool v5() const { return v5_; }
+    // MQTT 5 in use. Constant false without FUSE_MQTT_CORE_V5, so the
+    // compiler drops every MQTT 5 path.
+    bool v5() const { return with_v5 && v5_; }
 
     // ---- publishing side (lock held by the caller) ---------------------------
 
@@ -300,19 +314,19 @@ public:
     // success returns Queued and the encoded size in `size`.
     PublishResult check_locked(std::string_view topic_name, std::size_t payload_size, std::uint8_t qos, bool retain,
         const codec::v5::PublishProperties& props, std::size_t& size) {
-        if (stopped_)
-            return PublishResult::Stopped;
         if (!topic::valid_name(topic_name))
             return PublishResult::InvalidTopic;
         if (qos > 1)
             return PublishResult::InvalidQoS;
-        if (!props.fits() || (props.response_topic && !topic::valid_name(*props.response_topic)))
+        if ((props.response_topic && !topic::valid_name(*props.response_topic)) || !props.fits())
             return PublishResult::InvalidProperties;
         size = publish_size(topic_name, payload_size, qos, props);
         if (size == 0 || size > queue_.slot_size()) {
             ++too_large_;
             return PublishResult::TooLarge;
         }
+        if (stopped_)
+            return PublishResult::Stopped;
         // The limits of the broker last connected to (none in 3.1.1).
         if (server_.maximum_packet_size != 0 && size > server_.maximum_packet_size) {
             ++too_large_;
@@ -354,7 +368,7 @@ public:
             return PublishResult::TooLarge;
         }
         queue_.commit(slot, written, qos, packet_id, tag);
-        if (props.message_expiry && v5_) {
+        if (props.message_expiry && v5()) {
             const auto offset = codec::v5::property_value_offset(queue_.encoded(slot), codec::v5::PropertyId::message_expiry_interval);
             queue_.set_expiry(slot, offset, now + 1000 * std::int64_t { *props.message_expiry });
         }
@@ -365,7 +379,11 @@ public:
     // for one thread (Block on a full queue cannot wait there: WouldDeadlock).
     PublishResult publish_locked(std::string_view topic_name, std::span<const std::uint8_t> payload, std::uint8_t qos, bool retain,
         const PublishOptions& po, std::int64_t now) {
-        if (!po.empty() && !v5_)
+        if (!topic::valid_name(topic_name))
+            return PublishResult::InvalidTopic;
+        if (qos > 1)
+            return PublishResult::InvalidQoS;
+        if (!po.empty() && !v5())
             return PublishResult::PropertiesNotSupported;
         const auto props = po.properties();
         std::size_t size = 0;
@@ -447,6 +465,11 @@ public:
         s.keep_alive_seconds = server_.keep_alive;
         return s;
     }
+
+    // A publish refused by an adapter's own storage (lock held), counted
+    // with the session's.
+    void count_rejected_locked() { ++rejected_; }
+    void count_too_large_locked() { ++too_large_; }
 
     // Stored messages beyond the queue (lock held). Not owned.
     void set_backlog_locked(Backlog* b) { backlog_ = b; }
@@ -658,7 +681,7 @@ private:
 
     // CONNECT buffer size (0: cannot be encoded).
     static std::size_t connect_capacity(const SessionOptions& o) {
-        if (o.protocol != Protocol::V5) {
+        if (!with_v5 || o.protocol != Protocol::V5) {
             codec::ConnectFields c;
             fill_connect(o, c);
             return codec::connect_size(c);
@@ -673,14 +696,15 @@ private:
     }
 
     static void take_buffers(Arena& a, const SessionOptions& o, Buffers& b) {
-        const bool v5 = o.protocol == Protocol::V5;
+        const bool v5 = with_v5 && o.protocol == Protocol::V5;
         b.rx_cap = max_of(o.receive_buffer_size, 64);
         b.rx = a.take<std::uint8_t>(b.rx_cap);
         b.acks_cap = max_of(o.max_pending_acks, 1);
         b.acks = a.take<std::uint16_t>(b.acks_cap);
-        b.ctrl = a.take<std::uint8_t>(max_of(codec::pingreq_size + codec::puback_size * b.acks_cap, codec::v5::disconnect_max_size));
-        b.sub_size = max_of(max_of(codec::subscribe_size(o.max_filter_length), codec::unsubscribe_size(o.max_filter_length)),
-            max_of(codec::v5::subscribe_size(o.max_filter_length), codec::v5::unsubscribe_size(o.max_filter_length)));
+        b.ctrl = a.take<std::uint8_t>(max_of(codec::pingreq_size + codec::puback_size * b.acks_cap, codec::disconnect_size));
+        b.sub_size = max_of(codec::subscribe_size(o.max_filter_length), codec::unsubscribe_size(o.max_filter_length));
+        if (v5)
+            b.sub_size = max_of(b.sub_size, max_of(codec::v5::subscribe_size(o.max_filter_length), codec::v5::unsubscribe_size(o.max_filter_length)));
         b.sub = a.take<std::uint8_t>(b.sub_size);
         b.batch_cap = max_of(o.max_write_batch, 1);
         b.batch = a.take<OutboundQueue::Index>(b.batch_cap);
@@ -716,7 +740,7 @@ private:
         c.properties.session_expiry = o.session_expiry_interval.value_or(o.clean_session ? 0u : 0xFFFF'FFFFu);
         if (o.receive_maximum)
             c.properties.receive_maximum = *o.receive_maximum;
-        c.properties.maximum_packet_size = static_cast<std::uint32_t>(rx_cap < 0xFFFF'FFFFu ? rx_cap : 0xFFFF'FFFFu);
+        c.properties.maximum_packet_size = narrow<std::uint32_t>(rx_cap < 0xFFFF'FFFFu ? rx_cap : 0xFFFF'FFFFu);
         c.properties.topic_alias_maximum = o.topic_aliases_in;
         if (o.will) {
             codec::v5::Will will;
@@ -732,7 +756,7 @@ private:
     }
 
     void init_connect() {
-        if (v5_)
+        if (v5())
             fill_connect5(opts_, connect5_, b_.rx_cap);
         else
             fill_connect(opts_, connect311_);
@@ -740,7 +764,7 @@ private:
 
     std::size_t encode_connect() {
         const std::span<std::uint8_t> out { b_.connect, b_.connect_cap };
-        if (!v5_) {
+        if (!v5()) {
             connect311_.clean_session = clean_session_;
             return codec::encode_connect(out, connect311_);
         }
@@ -752,12 +776,12 @@ private:
 
     std::size_t publish_size(std::string_view topic_name, std::size_t payload_len, std::uint8_t qos,
         const codec::v5::PublishProperties& props) const {
-        return v5_ ? codec::v5::publish_size(topic_name, payload_len, qos, props) : codec::publish_size(topic_name.size(), payload_len, qos);
+        return v5() ? codec::v5::publish_size(topic_name, payload_len, qos, props) : codec::publish_size(topic_name.size(), payload_len, qos);
     }
 
     std::size_t encode_publish(std::span<std::uint8_t> out, std::string_view topic_name, std::span<const std::uint8_t> payload,
         std::uint8_t qos, bool retain, std::uint16_t packet_id, const codec::v5::PublishProperties& props) const {
-        return v5_ ? codec::v5::encode_publish(out, topic_name, payload, qos, retain, false, packet_id, props)
+        return v5() ? codec::v5::encode_publish(out, topic_name, payload, qos, retain, false, packet_id, props)
                    : codec::encode_publish(out, topic_name, payload, qos, retain, false, packet_id);
     }
 
@@ -1055,7 +1079,7 @@ private:
                 const std::span<std::uint8_t> out { b_.sub, b_.sub_size };
                 const bool sub = e.state == SubscriptionTable::State::WantSubscribe;
                 std::size_t len = 0;
-                if (!v5_)
+                if (!v5())
                     len = sub ? codec::encode_subscribe(out, id, subs_.filter(si), e.qos) : codec::encode_unsubscribe(out, id, subs_.filter(si));
                 else if (sub)
                     len = codec::v5::encode_subscribe(out, id, subs_.filter(si), codec::v5::SubscribeOptions { .qos = e.qos });
@@ -1177,7 +1201,7 @@ private:
     void handle_packet(const codec::Header& h, std::span<const std::uint8_t> body, std::int64_t now) {
         using codec::PacketType;
         if (state_ == State::AwaitConnack) {
-            if (v5_) {
+            if (v5()) {
                 const auto c = h.type == PacketType::CONNACK ? codec::v5::decode_connack(body) : std::nullopt;
                 if (!c) {
                     connection_lost({ errc::protocol_error, 0 }, now);
@@ -1194,7 +1218,7 @@ private:
             on_connack(*c, now);
             return;
         }
-        if (v5_) {
+        if (v5()) {
             handle_packet_v5(h, body, now);
             return;
         }

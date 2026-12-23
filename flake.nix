@@ -51,6 +51,52 @@
           '';
         });
 
+        # The core on a microcontroller: the Cortex-M4 example firmware
+        # (ports/cortex-m4), built with Arm's arm-none-eabi toolchain and
+        # newlib-nano, with and without MQTT 5; sizes.md has its flash and RAM.
+        cortex-m4 = pkgs.stdenv.mkDerivation {
+          name = "fuse-mqtt-cortex-m4";
+          src = pkgs.lib.cleanSource ./.;
+          nativeBuildInputs = [ pkgs.cmake pkgs.ninja pkgs.gcc-arm-embedded ];
+          dontUseCmakeConfigure = true;
+          buildPhase = ''
+            cmake -S ports/cortex-m4 -B build-m4 -G Ninja \
+              -DCMAKE_TOOLCHAIN_FILE=$PWD/ports/cortex-m4/toolchain.cmake \
+              -DBOOST_INCLUDE_DIR=${pkgs.boost.dev}/include
+            cmake --build build-m4
+          '';
+          installPhase = ''
+            mkdir -p $out
+            cp build-m4/*.elf build-m4/sizes.md $out/
+          '';
+        };
+
+        # The core's tests on 32-bit ARM (armv7l, hard float), run under qemu
+        # user-mode emulation: Boost headers only, no Asio, OpenSSL or threads.
+        crossArmv7 = pkgs.pkgsCross.armv7l-hf-multiplatform;
+        core-armv7 = crossArmv7.stdenv.mkDerivation {
+          name = "fuse-mqtt-core-armv7";
+          src = pkgs.lib.cleanSource ./.;
+          nativeBuildInputs = [ pkgs.cmake pkgs.ninja pkgs.qemu-user ];
+          buildInputs = [ crossArmv7.catch2_3 ];
+          cmakeFlags = [
+            "-DFETCHCONTENT_FULLY_DISCONNECTED=ON"
+            "-DFUSE_MQTT_CORE_ONLY=ON"
+            "-DFUSE_MQTT_ENABLE_TESTING=ON"
+            "-DFUSE_MQTT_INSTALL=OFF"
+            "-DFUSE_MQTT_BOOST_INCLUDE_DIR=${pkgs.boost.dev}/include"
+            "-DCMAKE_CROSSCOMPILING_EMULATOR=${pkgs.qemu-user}/bin/qemu-arm"
+          ];
+          postBuild = ''
+            file tests/fuse_mqtt_core_tests 2>/dev/null || true
+            ctest --output-on-failure
+          '';
+          installPhase = ''
+            mkdir -p $out/bin
+            cp tests/fuse_mqtt_core_tests $out/bin/
+          '';
+        };
+
         # A separate project that uses the installed package via find_package.
         consumer-find-package = pkgs.stdenv.mkDerivation {
           name = "fuse-mqtt-consumer-find-package";
@@ -101,11 +147,14 @@
         packages.default = fuse-mqtt;
         packages.fuzz = fuzz;
         packages.aarch64 = fuse-mqtt-aarch64;
+        packages.cortex-m4 = cortex-m4;
+        packages.core-armv7 = core-armv7;
 
         checks = {
           inherit fuse-mqtt consumer-find-package consumer-subdirectory fuzz;
         } // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
           aarch64 = fuse-mqtt-aarch64;
+          inherit cortex-m4 core-armv7;
         };
 
         devShells.default = pkgs.mkShell {
