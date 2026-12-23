@@ -9,6 +9,9 @@
 // return views into the packet, and read_properties() checks a block in one
 // pass (known identifier, allowed in this packet, right type and length,
 // value in range, no duplicates) before anything uses it.
+//
+// Packet bodies are structs adapted with Boost.Fusion (see wire.hpp), and
+// properties are associative Fusion structs keyed by property identifier.
 
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +20,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <type_traits>
 
 #include "codec.hpp"
 #include "topic.hpp"
@@ -399,58 +403,50 @@ inline std::optional<Properties> read_properties(std::span<const std::uint8_t> b
     return Properties { raw };
 }
 
-// ---- writing ---------------------------------------------------------------
 
-namespace detail {
-    // Counts what a Writer would write, so sizes and encoding share code.
-    struct Counter {
-        std::size_t n = 0;
-        void u8(std::uint8_t) { n += 1; }
-        void u16(std::uint16_t) { n += 2; }
-        void u32(std::uint32_t) { n += 4; }
-        void varint(std::uint32_t v) { n += varint_size(v); }
-        void bytes(const void*, std::size_t k) { n += k; }
-        void str(std::string_view s) { n += 2 + s.size(); }
-        void bin(std::span<const std::uint8_t> b) { n += 2 + b.size(); }
-    };
+// ---- what is written: properties ------------------------------------------
+//
+// A properties struct is adapted with BOOST_FUSION_ADAPT_ASSOC_STRUCT: each
+// member is keyed by its property identifier, and the property table above
+// gives the wire type. Writing walks the members in order and writes those
+// that are set (an empty optional, or an integer 0, is not sent). Reading
+// walks the members for each received property and stores the one with the
+// same key.
 
-    struct Writer : codec::detail::Writer {
-        void u32(std::uint32_t v) {
-            u16(static_cast<std::uint16_t>(v >> 16));
-            u16(static_cast<std::uint16_t>(v & 0xFFFFu));
-        }
-        void bin(std::span<const std::uint8_t> b) {
-            u16(static_cast<std::uint16_t>(b.size()));
-            bytes(b.data(), b.size());
-        }
-    };
+namespace key {
+    template <PropertyId I>
+    struct prop : std::integral_constant<PropertyId, I> { };
 
-    template <typename Sink>
-    void prop_u8(Sink& s, PropertyId id, std::uint8_t v) {
-        s.varint(static_cast<std::uint8_t>(id));
-        s.u8(v);
-    }
-    template <typename Sink>
-    void prop_u16(Sink& s, PropertyId id, std::uint16_t v) {
-        s.varint(static_cast<std::uint8_t>(id));
-        s.u16(v);
-    }
-    template <typename Sink>
-    void prop_u32(Sink& s, PropertyId id, std::uint32_t v) {
-        s.varint(static_cast<std::uint8_t>(id));
-        s.u32(v);
-    }
-    template <typename Sink>
-    void prop_str(Sink& s, PropertyId id, std::string_view v) {
-        s.varint(static_cast<std::uint8_t>(id));
-        s.str(v);
-    }
-    template <typename Sink>
-    void prop_bin(Sink& s, PropertyId id, std::span<const std::uint8_t> v) {
-        s.varint(static_cast<std::uint8_t>(id));
-        s.bin(v);
-    }
-} // namespace detail
+    using payload_format_indicator = prop<PropertyId::payload_format_indicator>;
+    using message_expiry_interval = prop<PropertyId::message_expiry_interval>;
+    using content_type = prop<PropertyId::content_type>;
+    using response_topic = prop<PropertyId::response_topic>;
+    using correlation_data = prop<PropertyId::correlation_data>;
+    using session_expiry_interval = prop<PropertyId::session_expiry_interval>;
+    using assigned_client_identifier = prop<PropertyId::assigned_client_identifier>;
+    using server_keep_alive = prop<PropertyId::server_keep_alive>;
+    using authentication_method = prop<PropertyId::authentication_method>;
+    using authentication_data = prop<PropertyId::authentication_data>;
+    using request_problem_information = prop<PropertyId::request_problem_information>;
+    using will_delay_interval = prop<PropertyId::will_delay_interval>;
+    using request_response_information = prop<PropertyId::request_response_information>;
+    using response_information = prop<PropertyId::response_information>;
+    using server_reference = prop<PropertyId::server_reference>;
+    using reason_string = prop<PropertyId::reason_string>;
+    using receive_maximum = prop<PropertyId::receive_maximum>;
+    using topic_alias_maximum = prop<PropertyId::topic_alias_maximum>;
+    using topic_alias = prop<PropertyId::topic_alias>;
+    using maximum_qos = prop<PropertyId::maximum_qos>;
+    using retain_available = prop<PropertyId::retain_available>;
+    using maximum_packet_size = prop<PropertyId::maximum_packet_size>;
+    using wildcard_subscription_available = prop<PropertyId::wildcard_subscription_available>;
+    using subscription_identifier_available = prop<PropertyId::subscription_identifier_available>;
+    using shared_subscription_available = prop<PropertyId::shared_subscription_available>;
+
+    struct user_properties { }; // a span of UserProperty, each written as 0x26
+    struct raw { };             // properties already encoded, written as they are
+    struct will_publish { };    // a will's PublishProperties (topic alias dropped)
+} // namespace key
 
 struct UserProperty {
     std::string_view name;
@@ -458,31 +454,6 @@ struct UserProperty {
 };
 
 namespace detail {
-    template <typename Sink>
-    void user_properties(Sink& s, std::span<const UserProperty> ups) {
-        for (const auto& u : ups) {
-            s.varint(static_cast<std::uint8_t>(PropertyId::user_property));
-            s.str(u.name);
-            s.str(u.value);
-        }
-    }
-
-    // Size of a properties block's contents, written by `f(sink)`.
-    template <typename F>
-    std::size_t props_size(F&& f) {
-        Counter c;
-        f(c);
-        return c.n;
-    }
-
-    // A properties block: its length, then its contents.
-    template <typename Sink, typename F>
-    void props_block(Sink& s, F&& f) {
-        const std::size_t n = props_size(f);
-        s.varint(static_cast<std::uint32_t>(n));
-        f(s);
-    }
-
     inline bool fits_string(std::string_view s) { return s.size() <= max_string_length; }
     inline bool fits_string(std::span<const std::uint8_t> b) { return b.size() <= max_string_length; }
     inline bool fits_user_properties(std::span<const UserProperty> ups) {
@@ -491,36 +462,7 @@ namespace detail {
                 return false;
         return true;
     }
-
-    // Header byte, remaining length and body written by `body(sink)`: returns
-    // the bytes written, or 0 if too large for MQTT or for `out`.
-    template <typename F>
-    std::size_t encode_packet(std::span<std::uint8_t> out, std::uint8_t first_byte, F&& body) {
-        Counter c;
-        body(c);
-        if (c.n > max_remaining_length)
-            return 0;
-        const std::size_t total = 1 + varint_size(static_cast<std::uint32_t>(c.n)) + c.n;
-        if (total > out.size())
-            return 0;
-        Writer w { { out.data(), out.data() + out.size() } };
-        w.u8(first_byte);
-        w.varint(static_cast<std::uint32_t>(c.n));
-        body(w);
-        return total;
-    }
-
-    template <typename F>
-    std::size_t packet_size(F&& body) {
-        Counter c;
-        body(c);
-        if (c.n > max_remaining_length)
-            return 0;
-        return 1 + varint_size(static_cast<std::uint32_t>(c.n)) + c.n;
-    }
 } // namespace detail
-
-// ---- PUBLISH ---------------------------------------------------------------
 
 // Properties a client may put on a PUBLISH (and on a will message, which
 // also allows will_delay).
@@ -540,40 +482,367 @@ struct PublishProperties {
             && (!correlation_data || detail::fits_string(*correlation_data)) && detail::fits_user_properties(user_properties)
             && (!payload_format || *payload_format <= 1) && raw.size() <= max_remaining_length;
     }
+};
 
-    template <typename Sink>
-    void write(Sink& s) const {
-        using P = PropertyId;
-        if (payload_format)
-            detail::prop_u8(s, P::payload_format_indicator, *payload_format);
-        if (message_expiry)
-            detail::prop_u32(s, P::message_expiry_interval, *message_expiry);
-        if (topic_alias)
-            detail::prop_u16(s, P::topic_alias, topic_alias);
-        if (content_type)
-            detail::prop_str(s, P::content_type, *content_type);
-        if (response_topic)
-            detail::prop_str(s, P::response_topic, *response_topic);
-        if (correlation_data)
-            detail::prop_bin(s, P::correlation_data, *correlation_data);
-        detail::user_properties(s, user_properties);
-        s.bytes(raw.data(), raw.size());
+struct ConnectProperties {
+    std::uint32_t session_expiry = 0;     // seconds; 0: session ends with the connection
+    std::uint16_t receive_maximum = 0;    // 0: not sent (65,535)
+    std::uint32_t maximum_packet_size = 0; // 0: not sent (no limit)
+    std::uint16_t topic_alias_maximum = 0; // 0: not sent (no aliases)
+    std::optional<bool> request_response_information;
+    std::optional<bool> request_problem_information;
+    std::optional<std::string_view> authentication_method;
+    std::optional<std::span<const std::uint8_t>> authentication_data;
+    std::span<const UserProperty> user_properties;
+
+    bool fits() const {
+        return (!authentication_method || detail::fits_string(*authentication_method))
+            && (!authentication_data || detail::fits_string(*authentication_data)) && detail::fits_user_properties(user_properties);
     }
 };
+
+struct Will {
+    std::string_view topic;
+    std::span<const std::uint8_t> payload;
+    std::uint8_t qos = 0;
+    bool retain = false;
+    std::uint32_t delay = 0; // will delay interval, seconds
+    PublishProperties properties; // topic_alias is not allowed here and is ignored
+};
+
+// SUBSCRIBE and UNSUBSCRIBE carry only user properties.
+struct UserProperties {
+    std::span<const UserProperty> user_properties;
+};
+
+struct DisconnectProperties {
+    std::optional<std::uint32_t> session_expiry;
+};
+
+// What the broker says in its CONNACK, with the specification's defaults for
+// anything it leaves out.
+struct Connack {
+    bool session_present = false;
+    std::uint8_t reason_code = reason::success;
+    std::optional<std::uint32_t> session_expiry;  // overrides the client's request
+    std::uint16_t receive_maximum = 65'535;       // QoS 1 publishes we may have unacknowledged
+    std::uint8_t maximum_qos = 2;
+    bool retain_available = true;
+    std::uint32_t maximum_packet_size = 0;        // 0: no limit
+    std::string_view assigned_client_identifier;
+    std::uint16_t topic_alias_maximum = 0;        // aliases we may use
+    std::string_view reason_string;
+    bool wildcard_subscription_available = true;
+    bool subscription_identifier_available = true;
+    bool shared_subscription_available = true;
+    std::optional<std::uint16_t> server_keep_alive; // overrides the client's keep alive
+    std::string_view response_information;
+    std::string_view server_reference;
+    std::optional<std::string_view> authentication_method;
+    Properties properties; // everything, including user properties
+};
+
+struct Disconnect {
+    std::uint8_t reason_code = reason::success;
+    std::string_view reason_string;
+    std::string_view server_reference;
+    std::optional<std::uint32_t> session_expiry;
+    Properties properties;
+};
+
+} // namespace fusemqtt::codec::v5
+
+BOOST_FUSION_ADAPT_ASSOC_STRUCT(fusemqtt::codec::v5::PublishProperties,
+    (payload_format, fusemqtt::codec::v5::key::payload_format_indicator)
+    (message_expiry, fusemqtt::codec::v5::key::message_expiry_interval)
+    (topic_alias, fusemqtt::codec::v5::key::topic_alias)
+    (content_type, fusemqtt::codec::v5::key::content_type)
+    (response_topic, fusemqtt::codec::v5::key::response_topic)
+    (correlation_data, fusemqtt::codec::v5::key::correlation_data)
+    (user_properties, fusemqtt::codec::v5::key::user_properties)
+    (raw, fusemqtt::codec::v5::key::raw))
+
+BOOST_FUSION_ADAPT_ASSOC_STRUCT(fusemqtt::codec::v5::ConnectProperties,
+    (session_expiry, fusemqtt::codec::v5::key::session_expiry_interval)
+    (receive_maximum, fusemqtt::codec::v5::key::receive_maximum)
+    (maximum_packet_size, fusemqtt::codec::v5::key::maximum_packet_size)
+    (topic_alias_maximum, fusemqtt::codec::v5::key::topic_alias_maximum)
+    (request_response_information, fusemqtt::codec::v5::key::request_response_information)
+    (request_problem_information, fusemqtt::codec::v5::key::request_problem_information)
+    (authentication_method, fusemqtt::codec::v5::key::authentication_method)
+    (authentication_data, fusemqtt::codec::v5::key::authentication_data)
+    (user_properties, fusemqtt::codec::v5::key::user_properties))
+
+BOOST_FUSION_ADAPT_ASSOC_STRUCT(fusemqtt::codec::v5::Will,
+    (delay, fusemqtt::codec::v5::key::will_delay_interval)
+    (properties, fusemqtt::codec::v5::key::will_publish))
+
+BOOST_FUSION_ADAPT_ASSOC_STRUCT(fusemqtt::codec::v5::UserProperties,
+    (user_properties, fusemqtt::codec::v5::key::user_properties))
+
+BOOST_FUSION_ADAPT_ASSOC_STRUCT(fusemqtt::codec::v5::DisconnectProperties,
+    (session_expiry, fusemqtt::codec::v5::key::session_expiry_interval))
+
+BOOST_FUSION_ADAPT_ASSOC_STRUCT(fusemqtt::codec::v5::Connack,
+    (session_expiry, fusemqtt::codec::v5::key::session_expiry_interval)
+    (receive_maximum, fusemqtt::codec::v5::key::receive_maximum)
+    (maximum_qos, fusemqtt::codec::v5::key::maximum_qos)
+    (retain_available, fusemqtt::codec::v5::key::retain_available)
+    (maximum_packet_size, fusemqtt::codec::v5::key::maximum_packet_size)
+    (assigned_client_identifier, fusemqtt::codec::v5::key::assigned_client_identifier)
+    (topic_alias_maximum, fusemqtt::codec::v5::key::topic_alias_maximum)
+    (reason_string, fusemqtt::codec::v5::key::reason_string)
+    (wildcard_subscription_available, fusemqtt::codec::v5::key::wildcard_subscription_available)
+    (subscription_identifier_available, fusemqtt::codec::v5::key::subscription_identifier_available)
+    (shared_subscription_available, fusemqtt::codec::v5::key::shared_subscription_available)
+    (server_keep_alive, fusemqtt::codec::v5::key::server_keep_alive)
+    (response_information, fusemqtt::codec::v5::key::response_information)
+    (server_reference, fusemqtt::codec::v5::key::server_reference)
+    (authentication_method, fusemqtt::codec::v5::key::authentication_method))
+
+BOOST_FUSION_ADAPT_ASSOC_STRUCT(fusemqtt::codec::v5::Disconnect,
+    (reason_string, fusemqtt::codec::v5::key::reason_string)
+    (server_reference, fusemqtt::codec::v5::key::server_reference)
+    (session_expiry, fusemqtt::codec::v5::key::session_expiry_interval))
+
+namespace fusemqtt::codec::v5 {
+
+namespace detail {
+    // One property's identifier and value, in the wire type the table gives.
+    template <PropertyId I, typename Sink, typename V>
+    void put_property_value(Sink& s, const V& v) {
+        constexpr PropertyInfo info = property_info(static_cast<std::uint32_t>(I));
+        static_assert(info.contexts != 0, "unknown property");
+        s.varint(static_cast<std::uint8_t>(I));
+        if constexpr (info.type == PropertyType::byte)
+            s.u8(static_cast<std::uint8_t>(v));
+        else if constexpr (info.type == PropertyType::u16)
+            s.u16(static_cast<std::uint16_t>(v));
+        else if constexpr (info.type == PropertyType::u32)
+            s.u32(static_cast<std::uint32_t>(v));
+        else if constexpr (info.type == PropertyType::varint)
+            s.varint(static_cast<std::uint32_t>(v));
+        else if constexpr (info.type == PropertyType::string)
+            s.str(v);
+        else if constexpr (info.type == PropertyType::binary)
+            s.bin(v);
+        else
+            static_assert(info.type != PropertyType::string_pair, "user properties have their own key");
+    }
+
+    template <typename Sink, typename Props>
+    void put_properties(Sink& s, const Props& props);
+
+    // A member keyed by a property: sent if set.
+    template <typename Sink, PropertyId I, typename V>
+    void put_property(Sink& s, key::prop<I>, const V& v) {
+        if constexpr (wire::is_optional<V>::value) {
+            if (v)
+                put_property_value<I>(s, *v);
+        } else if (v != V {}) {
+            put_property_value<I>(s, v);
+        }
+    }
+    template <typename Sink>
+    void put_property(Sink& s, key::user_properties, std::span<const UserProperty> ups) {
+        for (const auto& u : ups) {
+            s.varint(static_cast<std::uint8_t>(PropertyId::user_property));
+            s.str(u.name);
+            s.str(u.value);
+        }
+    }
+    template <typename Sink>
+    void put_property(Sink& s, key::raw, std::span<const std::uint8_t> raw) {
+        s.bytes(raw.data(), raw.size());
+    }
+    template <typename Sink>
+    void put_property(Sink& s, key::will_publish, const PublishProperties& p) {
+        PublishProperties without_alias = p;
+        without_alias.topic_alias = 0;
+        put_properties(s, without_alias);
+    }
+
+    // The contents of a properties block (no length prefix).
+    template <typename Sink, typename Props>
+    void put_properties(Sink& s, const Props& props) {
+        wire::for_each_keyed(props, [&s](auto k, const auto& member) { put_property(s, k, member); });
+    }
+
+    template <typename Props>
+    std::size_t properties_size(const Props& props) {
+        wire::Counter c;
+        put_properties(c, props);
+        return c.n;
+    }
+
+    // Store a received property in the member keyed by it.
+    template <typename M>
+    void assign(M& m, const Property& p) {
+        if constexpr (wire::is_optional<M>::value) {
+            typename M::value_type v {};
+            assign(v, p);
+            m = v;
+        } else if constexpr (std::is_same_v<M, bool>)
+            m = p.integer != 0;
+        else if constexpr (std::is_same_v<M, std::string_view>)
+            m = p.text;
+        else
+            m = static_cast<M>(p.integer);
+    }
+
+    template <typename S>
+    void take_properties(const Properties& props, S& out) {
+        for (const Property& p : props)
+            wire::for_each_keyed(out, [&p](auto k, auto& member) {
+                if (decltype(k)::value == p.id)
+                    assign(member, p);
+            });
+    }
+} // namespace detail
+
+// ---- what is written: packet bodies ----------------------------------------
+
+namespace wire5 {
+    // A properties block on the way out: its length, then its contents.
+    template <typename Props>
+    struct PropertiesOut {
+        const Props* props = nullptr;
+
+        template <typename Sink>
+        void put_wire(Sink& s) const {
+            s.varint(static_cast<std::uint32_t>(detail::properties_size(*props)));
+            detail::put_properties(s, *props);
+        }
+    };
+
+    // A properties block on the way in, checked for packet context C.
+    template <Context C>
+    struct PropertiesIn {
+        Properties value;
+
+        void get_wire(wire::Reader& r) {
+            const auto p = read_properties(r.in, r.pos, C);
+            if (p)
+                value = *p;
+            else
+                r.ok = false;
+        }
+    };
+} // namespace wire5
+
+namespace body {
+    struct PublishOut {
+        std::string_view topic;
+        wire::Gated<std::uint16_t> packet_id; // QoS 1 and 2 only
+        wire5::PropertiesOut<PublishProperties> properties;
+        wire::Rest payload;
+    };
+    struct PublishIn {
+        std::string_view topic;
+        wire::Gated<std::uint16_t> packet_id;
+        wire5::PropertiesIn<Context::publish> properties;
+        wire::Rest payload;
+    };
+    struct AckOut {
+        std::uint16_t packet_id = 0;
+        wire::Gated<std::uint8_t> reason_code; // left out when success
+    };
+    struct AckIn {
+        std::uint16_t packet_id = 0;
+        std::optional<std::uint8_t> reason_code;
+        std::optional<wire5::PropertiesIn<Context::ack>> properties;
+    };
+    struct SubscribeOut {
+        std::uint16_t packet_id = 0;
+        wire5::PropertiesOut<UserProperties> properties;
+        std::string_view filter;
+        std::uint8_t options = 0;
+    };
+    struct UnsubscribeOut {
+        std::uint16_t packet_id = 0;
+        wire5::PropertiesOut<UserProperties> properties;
+        std::string_view filter;
+    };
+    struct SubackIn {
+        std::uint16_t packet_id = 0;
+        wire5::PropertiesIn<Context::suback> properties;
+        wire::Rest reason_codes;
+    };
+    struct UnsubackIn {
+        std::uint16_t packet_id = 0;
+        wire5::PropertiesIn<Context::unsuback> properties;
+        wire::Rest reason_codes;
+    };
+    struct WillOut {
+        wire5::PropertiesOut<Will> properties;
+        std::string_view topic;
+        wire::Binary payload;
+    };
+    struct ConnectOut {
+        std::string_view protocol_name;
+        std::uint8_t protocol_level = 0;
+        std::uint8_t flags = 0;
+        std::uint16_t keep_alive = 0;
+        wire5::PropertiesOut<ConnectProperties> properties;
+        std::string_view client_id;
+        std::optional<WillOut> will;
+        std::optional<std::string_view> username;
+        std::optional<wire::Binary> password;
+    };
+    struct ConnackIn {
+        std::uint8_t flags = 0;
+        std::uint8_t reason_code = 0;
+        wire5::PropertiesIn<Context::connack> properties;
+    };
+    struct DisconnectOut {
+        wire::Gated<std::uint8_t> reason_code; // left out in the short form
+        wire::Gated<wire5::PropertiesOut<DisconnectProperties>> properties;
+    };
+    struct DisconnectIn {
+        std::optional<std::uint8_t> reason_code;
+        std::optional<wire5::PropertiesIn<Context::disconnect>> properties;
+    };
+    struct AuthIn {
+        std::optional<std::uint8_t> reason_code;
+        std::optional<wire5::PropertiesIn<Context::auth>> properties;
+    };
+} // namespace body
+
+} // namespace fusemqtt::codec::v5
+
+BOOST_FUSION_ADAPT_STRUCT(fusemqtt::codec::v5::body::PublishOut, topic, packet_id, properties, payload)
+BOOST_FUSION_ADAPT_STRUCT(fusemqtt::codec::v5::body::PublishIn, topic, packet_id, properties, payload)
+BOOST_FUSION_ADAPT_STRUCT(fusemqtt::codec::v5::body::AckOut, packet_id, reason_code)
+BOOST_FUSION_ADAPT_STRUCT(fusemqtt::codec::v5::body::AckIn, packet_id, reason_code, properties)
+BOOST_FUSION_ADAPT_STRUCT(fusemqtt::codec::v5::body::SubscribeOut, packet_id, properties, filter, options)
+BOOST_FUSION_ADAPT_STRUCT(fusemqtt::codec::v5::body::UnsubscribeOut, packet_id, properties, filter)
+BOOST_FUSION_ADAPT_STRUCT(fusemqtt::codec::v5::body::SubackIn, packet_id, properties, reason_codes)
+BOOST_FUSION_ADAPT_STRUCT(fusemqtt::codec::v5::body::UnsubackIn, packet_id, properties, reason_codes)
+BOOST_FUSION_ADAPT_STRUCT(fusemqtt::codec::v5::body::WillOut, properties, topic, payload)
+BOOST_FUSION_ADAPT_STRUCT(fusemqtt::codec::v5::body::ConnectOut, protocol_name, protocol_level, flags, keep_alive, properties,
+    client_id, will, username, password)
+BOOST_FUSION_ADAPT_STRUCT(fusemqtt::codec::v5::body::ConnackIn, flags, reason_code, properties)
+BOOST_FUSION_ADAPT_STRUCT(fusemqtt::codec::v5::body::DisconnectOut, reason_code, properties)
+BOOST_FUSION_ADAPT_STRUCT(fusemqtt::codec::v5::body::DisconnectIn, reason_code, properties)
+BOOST_FUSION_ADAPT_STRUCT(fusemqtt::codec::v5::body::AuthIn, reason_code, properties)
+
+namespace fusemqtt::codec::v5 {
+
+// ---- PUBLISH ---------------------------------------------------------------
 
 // The contents of a PublishProperties block (no length prefix): its size,
 // and writing it to `out` (returns bytes written, 0 if it does not fit or
 // cannot be represented). Used to store properties and re-encode them later
 // through PublishProperties::raw.
 inline std::size_t properties_size(const PublishProperties& props) {
-    return props.fits() ? detail::props_size([&](auto& k) { props.write(k); }) : 0;
+    return props.fits() ? detail::properties_size(props) : 0;
 }
 inline std::size_t write_properties(std::span<std::uint8_t> out, const PublishProperties& props) {
     const std::size_t n = properties_size(props);
     if (n == 0 || n > out.size())
         return 0;
-    detail::Writer w { { out.data(), out.data() + out.size() } };
-    props.write(w);
+    wire::Writer w { out.data() };
+    detail::put_properties(w, props);
     return n;
 }
 
@@ -633,32 +902,16 @@ inline std::size_t property_value_offset(std::span<const std::uint8_t> packet, P
     return 0;
 }
 
-namespace detail {
-    template <typename Sink>
-    void publish_body(Sink& s, std::string_view topic, std::span<const std::uint8_t> payload, std::uint8_t qos,
-        std::uint16_t packet_id, const PublishProperties& props) {
-        s.str(topic);
-        if (qos > 0)
-            s.u16(packet_id);
-        props_block(s, [&](auto& k) { props.write(k); });
-        s.bytes(payload.data(), payload.size());
-    }
-} // namespace detail
-
-// Total encoded size, or 0 if the packet cannot be represented.
+// Total encoded size, or 0 if the packet cannot be represented. (From the
+// payload's length alone, to size a slot before there is anything to encode.)
 inline std::size_t publish_size(std::string_view topic, std::size_t payload_len, std::uint8_t qos, const PublishProperties& props = {}) {
     if (!detail::fits_string(topic) || !props.fits())
         return 0;
-    detail::Counter c;
-    c.str(topic);
-    if (qos > 0)
-        c.u16(0);
-    const std::size_t pn = detail::props_size([&](auto& k) { props.write(k); });
-    c.varint(static_cast<std::uint32_t>(pn));
-    c.n += pn + payload_len;
-    if (c.n > max_remaining_length)
+    const body::PublishOut b { topic, { qos > 0, 0 }, { &props }, {} };
+    const std::size_t n = wire::body_size(b) + payload_len;
+    if (n > max_remaining_length)
         return 0;
-    return 1 + varint_size(static_cast<std::uint32_t>(c.n)) + c.n;
+    return 1 + varint_size(static_cast<std::uint32_t>(n)) + n;
 }
 
 // An empty topic is allowed only with a topic alias. Returns bytes written,
@@ -668,8 +921,7 @@ inline std::size_t encode_publish(std::span<std::uint8_t> out, std::string_view 
     if (!detail::fits_string(topic) || !props.fits() || (topic.empty() && props.topic_alias == 0))
         return 0;
     const auto first = static_cast<std::uint8_t>((3u << 4) | (dup ? publish_dup_flag : 0u) | ((qos & 0x3u) << 1) | (retain ? 1u : 0u));
-    return detail::encode_packet(
-        out, first, [&](auto& s) { detail::publish_body(s, topic, payload, qos, packet_id, props); });
+    return wire::encode_packet(out, first, body::PublishOut { topic, { qos > 0, packet_id }, { &props }, { payload } });
 }
 
 struct PublishView {
@@ -690,26 +942,24 @@ inline std::optional<PublishView> decode_publish(std::uint8_t flags, std::span<c
     v.retain = (flags & 0x1u) != 0;
     if (v.qos == 3)
         return std::nullopt;
-    std::size_t pos = 0;
-    std::span<const std::uint8_t> topic;
-    if (!detail::read_bytes(body, pos, topic))
+    body::PublishIn b;
+    b.packet_id.on = v.qos > 0;
+    if (!wire::decode(body, b))
         return std::nullopt;
-    v.topic = detail::as_text(topic);
+    v.topic = b.topic;
     if (!v.topic.empty() && !topic::valid_name(v.topic))
         return std::nullopt;
     if (v.qos > 0) {
-        if (!detail::read_u16(body, pos, v.packet_id) || v.packet_id == 0)
+        if (b.packet_id.value == 0)
             return std::nullopt;
+        v.packet_id = b.packet_id.value;
     }
-    const auto props = read_properties(body, pos, Context::publish);
-    if (!props)
-        return std::nullopt;
-    v.properties = *props;
-    if (const auto a = props->find(PropertyId::topic_alias))
+    v.properties = b.properties.value;
+    if (const auto a = v.properties.find(PropertyId::topic_alias))
         v.topic_alias = static_cast<std::uint16_t>(a->integer);
     if (v.topic.empty() && v.topic_alias == 0)
         return std::nullopt; // no topic at all [MQTT-3.3.2-1]
-    v.payload = body.subspan(pos);
+    v.payload = b.payload.data;
     return v;
 }
 
@@ -723,29 +973,20 @@ struct Ack {
 
 // With reason code 0 and no properties, the short form (packet id only).
 inline std::size_t encode_puback(std::span<std::uint8_t> out, std::uint16_t packet_id, std::uint8_t reason_code = reason::success) {
-    return detail::encode_packet(out, 0x40, [&](auto& s) {
-        s.u16(packet_id);
-        if (reason_code != reason::success)
-            s.u8(reason_code);
-    });
+    return wire::encode_packet(out, 0x40, body::AckOut { packet_id, { reason_code != reason::success, reason_code } });
 }
 
 inline constexpr std::size_t puback_max_size = 5; // with a reason code, without properties
 
 inline std::optional<Ack> decode_ack(std::span<const std::uint8_t> body) {
+    body::AckIn b;
+    if (!wire::decode(body, b) || b.packet_id == 0)
+        return std::nullopt;
     Ack a {};
-    std::size_t pos = 0;
-    if (!detail::read_u16(body, pos, a.packet_id) || a.packet_id == 0)
-        return std::nullopt;
-    if (pos == body.size())
-        return a; // short form: success, no properties
-    a.reason_code = body[pos++];
-    if (pos == body.size())
-        return a; // reason code, no properties
-    const auto props = read_properties(body, pos, Context::ack);
-    if (!props || pos != body.size())
-        return std::nullopt;
-    a.properties = *props;
+    a.packet_id = b.packet_id;
+    a.reason_code = b.reason_code.value_or(reason::success);
+    if (b.properties)
+        a.properties = b.properties->value;
     return a;
 }
 
@@ -774,12 +1015,8 @@ inline std::size_t encode_subscribe(std::span<std::uint8_t> out, std::uint16_t p
     if (!detail::fits_string(filter) || !detail::fits_user_properties(user_properties) || o.qos > 2
         || static_cast<std::uint8_t>(o.retain_handling) > 2)
         return 0;
-    return detail::encode_packet(out, 0x82, [&](auto& s) {
-        s.u16(packet_id);
-        detail::props_block(s, [&](auto& k) { detail::user_properties(k, user_properties); });
-        s.str(filter);
-        s.u8(o.byte());
-    });
+    const UserProperties props { user_properties };
+    return wire::encode_packet(out, 0x82, body::SubscribeOut { packet_id, { &props }, filter, o.byte() });
 }
 
 inline std::size_t subscribe_size(std::size_t filter_len) {
@@ -791,11 +1028,8 @@ inline std::size_t encode_unsubscribe(std::span<std::uint8_t> out, std::uint16_t
     std::span<const UserProperty> user_properties = {}) {
     if (!detail::fits_string(filter) || !detail::fits_user_properties(user_properties))
         return 0;
-    return detail::encode_packet(out, 0xA2, [&](auto& s) {
-        s.u16(packet_id);
-        detail::props_block(s, [&](auto& k) { detail::user_properties(k, user_properties); });
-        s.str(filter);
-    });
+    const UserProperties props { user_properties };
+    return wire::encode_packet(out, 0xA2, body::UnsubscribeOut { packet_id, { &props }, filter });
 }
 
 inline std::size_t unsubscribe_size(std::size_t filter_len) {
@@ -825,89 +1059,27 @@ namespace detail {
         }
     }
 
-    inline std::optional<SubAck> decode_suback_like(std::span<const std::uint8_t> body, Context context, bool (*valid)(std::uint8_t)) {
-        SubAck a {};
-        std::size_t pos = 0;
-        if (!read_u16(body, pos, a.packet_id) || a.packet_id == 0)
-            return std::nullopt;
-        const auto props = read_properties(body, pos, context);
-        if (!props || pos == body.size())
+    template <typename Body>
+    std::optional<SubAck> decode_suback_like(std::span<const std::uint8_t> body, bool (*valid)(std::uint8_t)) {
+        Body b;
+        if (!wire::decode(body, b) || b.packet_id == 0 || b.reason_codes.data.empty())
             return std::nullopt; // at least one reason code
-        a.properties = *props;
-        a.reason_codes = body.subspan(pos);
-        for (std::uint8_t rc : a.reason_codes)
+        for (std::uint8_t rc : b.reason_codes.data)
             if (!valid(rc))
                 return std::nullopt;
-        return a;
+        return SubAck { b.packet_id, b.properties.value, b.reason_codes.data };
     }
 } // namespace detail
 
 inline std::optional<SubAck> decode_suback(std::span<const std::uint8_t> body) {
-    return detail::decode_suback_like(body, Context::suback, detail::valid_suback_code);
+    return detail::decode_suback_like<body::SubackIn>(body, detail::valid_suback_code);
 }
 
 inline std::optional<SubAck> decode_unsuback(std::span<const std::uint8_t> body) {
-    return detail::decode_suback_like(body, Context::unsuback, detail::valid_unsuback_code);
+    return detail::decode_suback_like<body::UnsubackIn>(body, detail::valid_unsuback_code);
 }
 
 // ---- CONNECT ---------------------------------------------------------------
-
-struct ConnectProperties {
-    std::uint32_t session_expiry = 0;     // seconds; 0: session ends with the connection
-    std::uint16_t receive_maximum = 0;    // 0: not sent (65,535)
-    std::uint32_t maximum_packet_size = 0; // 0: not sent (no limit)
-    std::uint16_t topic_alias_maximum = 0; // 0: not sent (no aliases)
-    std::optional<bool> request_response_information;
-    std::optional<bool> request_problem_information;
-    std::optional<std::string_view> authentication_method;
-    std::optional<std::span<const std::uint8_t>> authentication_data;
-    std::span<const UserProperty> user_properties;
-
-    bool fits() const {
-        return (!authentication_method || detail::fits_string(*authentication_method))
-            && (!authentication_data || detail::fits_string(*authentication_data)) && detail::fits_user_properties(user_properties);
-    }
-
-    template <typename Sink>
-    void write(Sink& s) const {
-        using P = PropertyId;
-        if (session_expiry)
-            detail::prop_u32(s, P::session_expiry_interval, session_expiry);
-        if (receive_maximum)
-            detail::prop_u16(s, P::receive_maximum, receive_maximum);
-        if (maximum_packet_size)
-            detail::prop_u32(s, P::maximum_packet_size, maximum_packet_size);
-        if (topic_alias_maximum)
-            detail::prop_u16(s, P::topic_alias_maximum, topic_alias_maximum);
-        if (request_response_information)
-            detail::prop_u8(s, P::request_response_information, *request_response_information ? 1 : 0);
-        if (request_problem_information)
-            detail::prop_u8(s, P::request_problem_information, *request_problem_information ? 1 : 0);
-        if (authentication_method)
-            detail::prop_str(s, P::authentication_method, *authentication_method);
-        if (authentication_data)
-            detail::prop_bin(s, P::authentication_data, *authentication_data);
-        detail::user_properties(s, user_properties);
-    }
-};
-
-struct Will {
-    std::string_view topic;
-    std::span<const std::uint8_t> payload;
-    std::uint8_t qos = 0;
-    bool retain = false;
-    std::uint32_t delay = 0; // will delay interval, seconds
-    PublishProperties properties; // topic_alias is not allowed here and is ignored
-
-    template <typename Sink>
-    void write_properties(Sink& s) const {
-        if (delay)
-            detail::prop_u32(s, PropertyId::will_delay_interval, delay);
-        PublishProperties p = properties;
-        p.topic_alias = 0;
-        p.write(s);
-    }
-};
 
 struct ConnectFields {
     std::string_view client_id;
@@ -928,8 +1100,8 @@ struct ConnectFields {
 };
 
 namespace detail {
-    template <typename Sink>
-    void connect_body(Sink& s, const ConnectFields& c) {
+    // Views into `c`, which must outlive the result.
+    inline body::ConnectOut connect_body(const ConnectFields& c) {
         std::uint8_t flags = 0;
         if (c.clean_start)
             flags |= 0x02;
@@ -943,60 +1115,29 @@ namespace detail {
             flags |= 0x40;
         if (c.username)
             flags |= 0x80;
-        s.str("MQTT");
-        s.u8(protocol_level);
-        s.u8(flags);
-        s.u16(c.keep_alive);
-        props_block(s, [&](auto& k) { c.properties.write(k); });
-        s.str(c.client_id);
-        if (c.will) {
-            props_block(s, [&](auto& k) { c.will->write_properties(k); });
-            s.str(c.will->topic);
-            s.bin(c.will->payload);
-        }
-        if (c.username)
-            s.str(*c.username);
+        body::ConnectOut b { "MQTT", protocol_level, flags, c.keep_alive, { &c.properties }, c.client_id, std::nullopt, c.username,
+            std::nullopt };
+        if (c.will)
+            b.will = body::WillOut { { &*c.will }, c.will->topic, { c.will->payload } };
         if (c.password)
-            s.bin(*c.password);
+            b.password = wire::Binary { *c.password };
+        return b;
     }
 } // namespace detail
 
 inline std::size_t connect_size(const ConnectFields& c) {
     if (!c.fits())
         return 0;
-    return detail::packet_size([&](auto& s) { detail::connect_body(s, c); });
+    return wire::packet_size(detail::connect_body(c));
 }
 
 inline std::size_t encode_connect(std::span<std::uint8_t> out, const ConnectFields& c) {
     if (!c.fits())
         return 0;
-    return detail::encode_packet(out, 0x10, [&](auto& s) { detail::connect_body(s, c); });
+    return wire::encode_packet(out, 0x10, detail::connect_body(c));
 }
 
 // ---- CONNACK ---------------------------------------------------------------
-
-// What the broker says in its CONNACK, with the specification's defaults for
-// anything it leaves out.
-struct Connack {
-    bool session_present = false;
-    std::uint8_t reason_code = reason::success;
-    std::optional<std::uint32_t> session_expiry;  // overrides the client's request
-    std::uint16_t receive_maximum = 65'535;       // QoS 1 publishes we may have unacknowledged
-    std::uint8_t maximum_qos = 2;
-    bool retain_available = true;
-    std::uint32_t maximum_packet_size = 0;        // 0: no limit
-    std::string_view assigned_client_identifier;
-    std::uint16_t topic_alias_maximum = 0;        // aliases we may use
-    std::string_view reason_string;
-    bool wildcard_subscription_available = true;
-    bool subscription_identifier_available = true;
-    bool shared_subscription_available = true;
-    std::optional<std::uint16_t> server_keep_alive; // overrides the client's keep alive
-    std::string_view response_information;
-    std::string_view server_reference;
-    std::optional<std::string_view> authentication_method;
-    Properties properties; // everything, including user properties
-};
 
 namespace detail {
     inline bool valid_connack_code(std::uint8_t rc) {
@@ -1010,41 +1151,18 @@ namespace detail {
 } // namespace detail
 
 inline std::optional<Connack> decode_connack(std::span<const std::uint8_t> body) {
-    if (body.size() < 3 || (body[0] & 0xFEu) != 0)
+    body::ConnackIn b;
+    if (body.size() < 3 || !wire::decode(body, b) || (b.flags & 0xFEu) != 0)
         return std::nullopt;
     Connack c {};
-    c.session_present = (body[0] & 0x01u) != 0;
-    c.reason_code = body[1];
+    c.session_present = (b.flags & 0x01u) != 0;
+    c.reason_code = b.reason_code;
     if (!detail::valid_connack_code(c.reason_code))
         return std::nullopt;
     if (c.session_present && c.reason_code != reason::success)
         return std::nullopt; // [MQTT-3.2.2-6]
-    std::size_t pos = 2;
-    const auto props = read_properties(body, pos, Context::connack);
-    if (!props || pos != body.size())
-        return std::nullopt;
-    c.properties = *props;
-    using P = PropertyId;
-    for (const Property& p : *props) {
-        switch (p.id) {
-        case P::session_expiry_interval: c.session_expiry = p.integer; break;
-        case P::receive_maximum: c.receive_maximum = static_cast<std::uint16_t>(p.integer); break;
-        case P::maximum_qos: c.maximum_qos = static_cast<std::uint8_t>(p.integer); break;
-        case P::retain_available: c.retain_available = p.integer != 0; break;
-        case P::maximum_packet_size: c.maximum_packet_size = p.integer; break;
-        case P::assigned_client_identifier: c.assigned_client_identifier = p.text; break;
-        case P::topic_alias_maximum: c.topic_alias_maximum = static_cast<std::uint16_t>(p.integer); break;
-        case P::reason_string: c.reason_string = p.text; break;
-        case P::wildcard_subscription_available: c.wildcard_subscription_available = p.integer != 0; break;
-        case P::subscription_identifier_available: c.subscription_identifier_available = p.integer != 0; break;
-        case P::shared_subscription_available: c.shared_subscription_available = p.integer != 0; break;
-        case P::server_keep_alive: c.server_keep_alive = static_cast<std::uint16_t>(p.integer); break;
-        case P::response_information: c.response_information = p.text; break;
-        case P::server_reference: c.server_reference = p.text; break;
-        case P::authentication_method: c.authentication_method = p.text; break;
-        default: break;
-        }
-    }
+    c.properties = b.properties.value;
+    detail::take_properties(c.properties, c);
     return c;
 }
 
@@ -1052,24 +1170,13 @@ inline std::optional<Connack> decode_connack(std::span<const std::uint8_t> body)
 
 inline std::size_t encode_disconnect(std::span<std::uint8_t> out, std::uint8_t reason_code = reason::success,
     std::optional<std::uint32_t> session_expiry = std::nullopt) {
-    return detail::encode_packet(out, 0xE0, [&](auto& s) {
-        if (reason_code == reason::success && !session_expiry)
-            return; // short form
-        s.u8(reason_code);
-        if (session_expiry)
-            detail::props_block(s, [&](auto& k) { detail::prop_u32(k, PropertyId::session_expiry_interval, *session_expiry); });
-    });
+    const DisconnectProperties props { session_expiry };
+    const bool short_form = reason_code == reason::success && !session_expiry;
+    return wire::encode_packet(
+        out, 0xE0, body::DisconnectOut { { !short_form, reason_code }, { session_expiry.has_value(), { &props } } });
 }
 
 inline constexpr std::size_t disconnect_max_size = 2 + 1 + 1 + 5; // reason, session expiry
-
-struct Disconnect {
-    std::uint8_t reason_code = reason::success;
-    std::string_view reason_string;
-    std::string_view server_reference;
-    std::optional<std::uint32_t> session_expiry;
-    Properties properties;
-};
 
 namespace detail {
     inline bool valid_disconnect_code(std::uint8_t rc) {
@@ -1083,26 +1190,16 @@ namespace detail {
 } // namespace detail
 
 inline std::optional<Disconnect> decode_disconnect(std::span<const std::uint8_t> body) {
+    body::DisconnectIn b;
+    if (!wire::decode(body, b))
+        return std::nullopt;
     Disconnect d {};
-    if (body.empty())
-        return d; // normal disconnection
-    d.reason_code = body[0];
+    d.reason_code = b.reason_code.value_or(reason::success); // empty: normal disconnection
     if (!detail::valid_disconnect_code(d.reason_code))
         return std::nullopt;
-    if (body.size() == 1)
-        return d;
-    std::size_t pos = 1;
-    const auto props = read_properties(body, pos, Context::disconnect);
-    if (!props || pos != body.size())
-        return std::nullopt;
-    d.properties = *props;
-    for (const Property& p : *props) {
-        if (p.id == PropertyId::reason_string)
-            d.reason_string = p.text;
-        else if (p.id == PropertyId::server_reference)
-            d.server_reference = p.text;
-        else if (p.id == PropertyId::session_expiry_interval)
-            d.session_expiry = p.integer;
+    if (b.properties) {
+        d.properties = b.properties->value;
+        detail::take_properties(d.properties, d);
     }
     return d;
 }
@@ -1117,19 +1214,15 @@ struct Auth {
 inline std::optional<Auth> decode_auth(std::uint8_t flags, std::span<const std::uint8_t> body) {
     if (flags != 0)
         return std::nullopt;
+    body::AuthIn b;
+    if (!wire::decode(body, b))
+        return std::nullopt;
     Auth a {};
-    if (body.empty())
-        return a;
-    a.reason_code = body[0];
+    a.reason_code = b.reason_code.value_or(reason::success);
     if (a.reason_code != reason::success && a.reason_code != reason::continue_authentication && a.reason_code != reason::reauthenticate)
         return std::nullopt;
-    std::size_t pos = 1;
-    if (pos == body.size())
-        return a;
-    const auto props = read_properties(body, pos, Context::auth);
-    if (!props || pos != body.size())
-        return std::nullopt;
-    a.properties = *props;
+    if (b.properties)
+        a.properties = b.properties->value;
     return a;
 }
 

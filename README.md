@@ -236,10 +236,32 @@ What changes when it is on:
 
 `stats()` reports how much is spooled, recovered and dropped.
 
+## How packets are encoded
+
+Packets are serialized with Boost.Fusion (`include/fuse-mqtt/wire.hpp`).
+Each packet body is a struct of views adapted with `BOOST_FUSION_ADAPT_STRUCT`,
+listing its fields in wire order:
+
+```cpp
+struct Publish {                         // MQTT 3.1.1 PUBLISH body
+    std::string_view topic;              // 2-byte length, then the bytes
+    wire::Gated<std::uint16_t> packet_id; // only at QoS 1 and 2
+    wire::Rest payload;                  // the rest of the packet
+};
+BOOST_FUSION_ADAPT_STRUCT(Publish, topic, packet_id, payload)
+```
+
+One generic walk counts the bytes, writes them, or reads them back as views
+into the received packet, so nothing is copied or allocated. MQTT 5 property
+sets (`PublishProperties`, `ConnectProperties`, the decoded `Connack`) are
+associative Fusion structs keyed by property identifier: the property table
+in `codec5.hpp` gives each one's wire type, writing skips what is not set, and
+decoding stores each received property in the member with its key.
+
 ## Using it in a project
 
-The library is header-only. It needs a C++20 compiler, Boost 1.79 or later,
-and OpenSSL.
+The library is header-only. It needs a C++20 compiler, Boost 1.79 or later
+(headers: Asio, Fusion, System), and OpenSSL.
 
 Installed (`cmake --install`, or the Nix package):
 

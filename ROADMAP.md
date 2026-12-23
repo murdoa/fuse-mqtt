@@ -50,6 +50,7 @@ The client was rebuilt around fixed-size parts (M2 to M5 landed together):
 | Part | File |
 |---|---|
 | MQTT 3.1.1 encoder/decoder on spans | `include/fuse-mqtt/codec.hpp` |
+| Boost.Fusion serialization the codecs are built on | `include/fuse-mqtt/wire.hpp` |
 | Topic validation and `+`/`#` matching | `include/fuse-mqtt/topic.hpp` |
 | Outbound queue, overflow policies, QoS 1 state | `include/fuse-mqtt/outbound_queue.hpp` |
 | Packet id allocator | `include/fuse-mqtt/packet_ids.hpp` |
@@ -278,3 +279,31 @@ plain filters (`$share/...`) without special handling.
       - Allocations: fuse-mqtt makes 0 (2.4–2.8 per message from OpenSSL
         without the pool); Boost.MQTT5 makes 13–26 per message.
       - README documents MQTT 5.
+
+## Boost.Fusion codec (branch `fusion`)
+
+The project began with a Boost.Fusion serializer (2022) that the 1.0 rebuild
+replaced with hand-written span codecs, because its packet structs owned
+`std::string` copies. This branch brings Fusion back without giving anything
+up: packet bodies are structs of views adapted with `BOOST_FUSION_ADAPT_STRUCT`
+(`include/fuse-mqtt/wire.hpp`), and MQTT 5 property sets are associative
+Fusion structs keyed by property identifier. The codec API is unchanged.
+
+- Every packet in both protocols goes through Fusion: CONNECT, PUBLISH, PUBACK,
+  SUBSCRIBE, UNSUBSCRIBE, PINGREQ, DISCONNECT out; CONNACK, PUBLISH, PUBACK,
+  SUBACK, UNSUBACK, DISCONNECT, AUTH in. CONNACK and DISCONNECT properties are
+  stored by key instead of a hand-written switch.
+- Same bytes: a differential fuzzer ran the Fusion codec against the
+  hand-written one (2.6 million inputs, ASan and UBSan, every encoder and
+  decoder) with no difference. It caught a planted change to property order.
+- Unit tests for the wire layer: `tests/test_wire.cpp`.
+- Speed, codec alone (GCC `-O3`, calls not inlined into the loop): MQTT 5
+  PUBLISH encoding 18.2 vs 22.9 ns, 3.1.1 PUBLISH encoding 9.4 vs 9.2 ns,
+  3.1.1 PUBLISH decoding 16.4 vs 15.8 ns, short PUBACK decoding 3.9 vs 2.7 ns.
+  The encode and decode entry points are `[[gnu::flatten]]`: without it GCC
+  leaves part of the walk out of line and MQTT 5 is slower.
+- End to end (benchmark, 7 alternating runs against master, 64 B): QoS 1
+  113.4k vs 113.7k msgs/s (3.1.1) and 113.9k vs 113.0k (MQTT 5); QoS 0 within
+  noise. 0 allocations per message, every message delivered.
+- Integration suite (both protocols, zero allocations, TLS with the pool,
+  spool) and `nix flake check` pass.
