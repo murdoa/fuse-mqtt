@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(fuse_mqtt
   VERSION 1.0.0
-  DESCRIPTION "Bounded-memory MQTT 3.1.1 client on Boost.Asio"
+  DESCRIPTION "Bounded-memory MQTT 3.1.1 and 5 client"
   LANGUAGES CXX)
 
 option(FUSE_MQTT_ENABLE_TESTING "Build the tests" OFF)
@@ -56,6 +56,7 @@ endif()
 if(FUSE_MQTT_INSTALL)
   install(TARGETS fuse_mqtt EXPORT fuse_mqttTargets)
   install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+  install(FILES LICENSE NOTICE DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/fuse_mqtt)
   set(FUSE_MQTT_CMAKE_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/fuse_mqtt)
   install(EXPORT fuse_mqttTargets NAMESPACE fuse_mqtt:: DESTINATION ${FUSE_MQTT_CMAKE_DIR})
   configure_package_config_file(cmake/fuse_mqttConfig.cmake.in

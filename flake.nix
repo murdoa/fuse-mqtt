@@ -1,5 +1,5 @@
 {
-  description = "fuse-mqtt: bounded-memory MQTT 3.1.1 client on Boost.Asio";
+  description = "fuse-mqtt: bounded-memory MQTT 3.1.1 and 5 client, from Linux to microcontrollers";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -29,6 +29,12 @@
           ];
 
           doCheck = p.stdenv.buildPlatform.canExecute p.stdenv.hostPlatform;
+
+          meta = {
+            description = "Bounded-memory MQTT 3.1.1 and 5 client, header-only C++20";
+            license = p.lib.licenses.asl20;
+            platforms = p.lib.platforms.unix;
+          };
         };
 
         fuse-mqtt = mkFuseMqtt pkgs;
