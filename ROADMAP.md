@@ -106,9 +106,13 @@ Agreed 2026-12-21, in this order:
        the committed corpus. Found: PUBLISH topic names from the broker were
        not validated, so a NUL or wildcard reached the callback. Now a
        protocol error, as MQTT 3.1.1 requires.
-5. [ ] Soak test: hours of random broker restarts and link faults; memory,
-       file descriptors and packet ids stay flat, nothing lost.
-6. [ ] aarch64: cross-compile with Nix and run the tests under emulation.
+5. [x] Soak test (`[soak]`, hidden; `FUSE_MQTT_SOAK_SECONDS`): rounds of QoS 1
+       traffic, each with a random fault (link drop, black hole, slow link,
+       broker restart, broker SIGKILL). Checks every message is acknowledged
+       and delivered, and that heap, file descriptors and packet ids return
+       to their starting level after every round.
+6. [x] aarch64: `nix build .#aarch64` cross-compiles and runs the whole test
+       suite under qemu user-mode emulation (also a flake check on x86_64).
 7. [ ] Optional disk spool for overflow and persistence across restarts.
        Off by default; when off, none of the guarantees above change.
 

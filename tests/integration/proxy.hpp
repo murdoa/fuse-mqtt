@@ -23,7 +23,8 @@ public:
     };
 
     Proxy(unsigned short target_port, Options opts)
-        : opts_ { opts }
+        : chunk_ { opts.chunk }
+        , delay_ms_ { opts.delay.count() }
         , target_port_ { target_port }
         , acceptor_ { io_, { boost::asio::ip::make_address("127.0.0.1"), 0 } } {
         accept();
@@ -40,6 +41,12 @@ public:
     std::string port_str() const { return std::to_string(acceptor_.local_endpoint().port()); }
 
     void set_blackhole(bool on) { blackhole_.store(on); }
+
+    // Change link quality for data forwarded from now on.
+    void set_link(std::size_t chunk, std::chrono::milliseconds delay) {
+        chunk_.store(chunk);
+        delay_ms_.store(delay.count());
+    }
 
     void drop_connections() {
         boost::asio::post(io_, [this] { close_all(); });
@@ -65,6 +72,7 @@ private:
                 return;
             auto pipe = std::make_shared<Pipe>(io_);
             pipe->client = std::move(s);
+            std::erase_if(pipes_, [](const std::weak_ptr<Pipe>& w) { return w.expired(); });
             pipes_.push_back(pipe);
             pipe->server.async_connect({ boost::asio::ip::make_address("127.0.0.1"), target_port_ },
                 [this, pipe](const boost::system::error_code& ec2) {
@@ -80,7 +88,7 @@ private:
     }
 
     void pump(std::shared_ptr<Pipe> pipe, boost::asio::ip::tcp::socket& from, boost::asio::ip::tcp::socket& to) {
-        auto buf = std::make_shared<std::vector<char>>(opts_.chunk);
+        auto buf = std::make_shared<std::vector<char>>(chunk_.load());
         from.async_read_some(boost::asio::buffer(*buf), [this, pipe, buf, &from, &to](const boost::system::error_code& ec, std::size_t n) {
             if (ec) {
                 if (blackhole_.load()) {
@@ -99,7 +107,7 @@ private:
     void forward(std::shared_ptr<Pipe> pipe, std::shared_ptr<std::vector<char>> buf, std::size_t n,
         boost::asio::ip::tcp::socket& from, boost::asio::ip::tcp::socket& to) {
         auto timer = std::make_shared<boost::asio::steady_timer>(io_);
-        timer->expires_after(blackhole_.load() ? std::chrono::milliseconds { 50 } : opts_.delay);
+        timer->expires_after(blackhole_.load() ? std::chrono::milliseconds { 50 } : std::chrono::milliseconds { delay_ms_.load() });
         timer->async_wait([this, pipe, buf, n, timer, &from, &to](const boost::system::error_code&) {
             if (!from.is_open())
                 return;
@@ -125,7 +133,8 @@ private:
         pipes_.clear();
     }
 
-    Options opts_;
+    std::atomic<std::size_t> chunk_;
+    std::atomic<std::chrono::milliseconds::rep> delay_ms_;
     unsigned short target_port_;
     boost::asio::io_context io_;
     boost::asio::executor_work_guard<boost::asio::io_context::executor_type> work_ { io_.get_executor() };

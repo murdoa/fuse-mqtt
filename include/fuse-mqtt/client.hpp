@@ -131,6 +131,7 @@ struct ClientStats {
     std::uint64_t dropped_on_disconnect = 0;
     std::uint64_t acked = 0;
     std::uint64_t resent = 0;
+    std::size_t packet_ids_in_use = 0; // outbound QoS 1 messages and subscription requests awaiting an ack
     // inbound
     std::uint64_t received = 0;
     std::uint64_t skipped_oversize = 0;
@@ -335,6 +336,7 @@ public:
             s.acked = c.acked;
             s.resent = c.resent;
             s.rejected = rejected_;
+            s.packet_ids_in_use = ids_.in_use_count();
         }
         s.too_large = too_large_.load();
         s.received = received_.load();

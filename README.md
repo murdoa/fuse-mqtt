@@ -137,6 +137,7 @@ inputs.fuse-mqtt.url = "path:/path/to/fuse-mqtt";
 
 ```sh
 nix build          # builds and runs every test, including against mosquitto
+nix build .#aarch64  # cross-compiles for aarch64 and runs the tests under qemu
 nix flake check    # also builds examples/consumer both ways
 nix develop        # shell with compilers, Boost, Catch2, mosquitto
 ```
@@ -151,6 +152,9 @@ ctest --test-dir build   # integration tests need mosquitto on PATH
 
 Other options: `FUSE_MQTT_BUILD_APP`, `FUSE_MQTT_BUILD_BENCHMARK`, and
 `ENABLE_SANITIZER_ADDRESS` / `ENABLE_SANITIZER_UNDEFINED_BEHAVIOR`.
+
+Soak test (hidden from the default run): `FUSE_MQTT_SOAK_SECONDS=3600
+fuse_mqtt_integration_tests '[soak]'`.
 
 Fuzzing (Clang): `nix build .#fuzz` builds and briefly runs both fuzzers; for
 a longer run, `result/bin/fuzz_client -max_total_time=3600 corpus-dir

@@ -33,6 +33,24 @@
 
         fuse-mqtt = mkFuseMqtt pkgs;
 
+        # aarch64 cross build. On an x86_64 host the tests run under qemu
+        # user-mode emulation (CTest prefixes them with the emulator); the
+        # broker they start is the host's mosquitto. stdenv never runs the
+        # check phase when cross-compiling, so CTest runs after the build.
+        crossAarch64 = pkgs.pkgsCross.aarch64-multiplatform;
+        fuse-mqtt-aarch64 = (mkFuseMqtt crossAarch64).overrideAttrs (old: pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          cmakeFlags = old.cmakeFlags ++ [
+            "-DFUSE_MQTT_ENABLE_TESTING=ON"
+            "-DCMAKE_CROSSCOMPILING_EMULATOR=${pkgs.qemu-user}/bin/qemu-aarch64"
+          ];
+          buildInputs = (old.buildInputs or [ ]) ++ [ crossAarch64.catch2_3 ];
+          nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.mosquitto pkgs.qemu-user ];
+          postBuild = ''
+            file tests/fuse_mqtt_tests 2>/dev/null || true
+            MOSQUITTO=${pkgs.mosquitto}/bin/mosquitto ctest --output-on-failure
+          '';
+        });
+
         # A separate project that uses the installed package via find_package.
         consumer-find-package = pkgs.stdenv.mkDerivation {
           name = "fuse-mqtt-consumer-find-package";
@@ -80,9 +98,12 @@
       in {
         packages.default = fuse-mqtt;
         packages.fuzz = fuzz;
+        packages.aarch64 = fuse-mqtt-aarch64;
 
         checks = {
           inherit fuse-mqtt consumer-find-package consumer-subdirectory fuzz;
+        } // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          aarch64 = fuse-mqtt-aarch64;
         };
 
         devShells.default = pkgs.mkShell {
