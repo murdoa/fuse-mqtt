@@ -1,2 +1,0 @@
-dummynet out proto tcp from any to any port 1883 pipe 1
-dummynet out proto tcp from any port 1883 to any pipe 1
