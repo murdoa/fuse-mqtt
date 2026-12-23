@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(fuse_mqtt
-  VERSION 1.0.0
+  VERSION 3.0.0
   DESCRIPTION "Bounded-memory MQTT 3.1.1 and 5 client"
   LANGUAGES CXX)
 

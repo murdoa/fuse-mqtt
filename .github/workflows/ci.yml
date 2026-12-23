@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Each flake check on its own runner, so they run in parallel and a
+  # failure names the check. `nix flake check` locally runs all of them.
+  x86_64:
+    name: ${{ matrix.check }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        check:
+          - fuse-mqtt              # unit + integration tests against mosquitto, MQTT 3.1.1 and 5
+          - consumer-find-package  # an outside project using the installed package
+          - consumer-subdirectory  # an outside project using add_subdirectory
+          - fuzz                   # four fuzzers under ASan and UBSan
+          - aarch64                # cross-compiled, tests under qemu
+          - core-armv7             # the core on 32-bit ARM, under qemu
+          - cortex-m4              # bare-metal firmware; flash and RAM sizes
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - name: Build and test
+        run: nix build -L .#checks.x86_64-linux.${{ matrix.check }}
+      - name: Firmware size
+        if: matrix.check == 'cortex-m4'
+        run: cat result/sizes.md >> "$GITHUB_STEP_SUMMARY"
+
+  # The whole suite natively on 64-bit ARM.
+  aarch64-native:
+    name: fuse-mqtt (aarch64 native)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - name: Build and test
+        run: nix build -L .#checks.aarch64-linux.fuse-mqtt

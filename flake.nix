@@ -13,7 +13,7 @@
 
         mkFuseMqtt = p: p.stdenv.mkDerivation {
           pname = "fuse-mqtt";
-          version = "1.0.0";
+          version = "3.0.0";
           src = p.lib.cleanSource ./.;
 
           nativeBuildInputs = [ p.buildPackages.cmake p.buildPackages.ninja ];

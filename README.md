@@ -1,5 +1,6 @@
 # fuse-mqtt
 
+[![CI](https://github.com/murdoa/fuse-mqtt/actions/workflows/ci.yml/badge.svg)](https://github.com/murdoa/fuse-mqtt/actions/workflows/ci.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-informational.svg)
 ![MQTT 3.1.1 and 5](https://img.shields.io/badge/MQTT-3.1.1%20%7C%205-informational.svg)
@@ -672,7 +673,8 @@ default run: `FUSE_MQTT_SOAK_SECONDS=3600 fuse_mqtt_integration_tests
 Contributions are welcome. Before sending a change:
 
 1. Run `nix flake check`, or at least the unit and integration tests for
-   both protocols.
+   both protocols. CI runs every flake check on each pull request, on x86-64
+   and natively on aarch64.
 2. Add a test for any behaviour you add or fix. A claim in this README
    needs a test that would fail without it.
 3. Keep the guarantees: no allocations after connect, fixed memory, and
