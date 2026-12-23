@@ -133,3 +133,6 @@ Agreed 2026-12-21, in this order:
        and that reconnecting gives every block back. Off by default because
        it is process-wide. A fixed arena was tried first and rejected:
        OpenSSL's long-lived blocks (about 10,000 at start-up) filled it.
+9. [x] TLS benchmark against Boost.MQTT5 (`--tls`, `--openssl-pool`), recorded
+       in BENCHMARKS.md: QoS 1 about 2.4 to 2.6 times faster, QoS 0 roughly
+       even; with the pool, 0 allocations per message against 13 to 22.

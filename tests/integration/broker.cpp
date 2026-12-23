@@ -81,6 +81,8 @@ Broker::Broker(Options opts)
         throw std::runtime_error("mkdtemp failed");
     dir_ = buf.data();
     port_ = free_port();
+    if (opts_.tls && opts_.plain_listener)
+        plain_port_ = free_port();
     if (opts_.tls)
         TlsCerts::generate(dir_);
     start();
@@ -107,6 +109,8 @@ void Broker::start() {
             f << "certfile " << (dir_ / "server.pem").string() << "\n"
               << "keyfile " << (dir_ / "server.key").string() << "\n"
               << "cafile " << (dir_ / "ca.pem").string() << "\n";
+            if (plain_port_)
+                f << "listener " << plain_port_ << " 127.0.0.1\n"; // settings above belong to the TLS listener
         }
         if (opts_.persistence) {
             f << "persistence true\n"
@@ -136,7 +140,7 @@ void Broker::start() {
 
 void Broker::wait_ready() {
     for (int i = 0; i < 500; ++i) {
-        if (can_connect(port_))
+        if (can_connect(port_) && can_connect(plain_port()))
             return;
         int status = 0;
         if (::waitpid(pid_, &status, WNOHANG) == pid_) {

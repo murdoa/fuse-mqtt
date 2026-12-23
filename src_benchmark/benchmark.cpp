@@ -1,6 +1,11 @@
 // fuse-mqtt vs Boost.MQTT5: throughput and heap use against a private mosquitto.
 //
-//   fuse_mqtt_benchmark [--messages N] [--payload BYTES]
+//   fuse_mqtt_benchmark [--messages N] [--payload BYTES] [--tls] [--openssl-pool]
+//
+//   --tls           connect over TLS (TLS 1.3, certificate and host name
+//                   verified by both libraries)
+//   --openssl-pool  install fuse-mqtt's optional OpenSSL pool first; it is
+//                   process-wide, so both libraries' OpenSSL calls use it
 //
 // Scenarios, run for each library in turn:
 //   qos0    publish N messages at QoS 0; done when all are written
@@ -20,13 +25,35 @@
 #include <thread>
 
 #include <boost/asio.hpp>
+#include <boost/asio/ssl.hpp>
 
 #include <fuse-mqtt/client.hpp>
+#include <fuse-mqtt/openssl_pool.hpp>
 
 #if __has_include(<boost/mqtt5.hpp>)
 #include <boost/mqtt5/mqtt_client.hpp>
+#include <boost/mqtt5/ssl.hpp>
 #include <boost/mqtt5/types.hpp>
 #define HAVE_BOOST_MQTT5 1
+
+// Boost.MQTT5 leaves these to the user for asio::ssl::stream (as in its
+// examples). Host name verification is added here so both libraries check
+// the same things.
+namespace boost::mqtt5 {
+template <typename StreamBase>
+struct tls_handshake_type<boost::asio::ssl::stream<StreamBase>> {
+    static constexpr auto client = boost::asio::ssl::stream_base::client;
+    static constexpr auto server = boost::asio::ssl::stream_base::server;
+};
+template <typename StreamBase>
+void assign_tls_sni(const authority_path& ap, boost::asio::ssl::context&, boost::asio::ssl::stream<StreamBase>& stream) {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wold-style-cast"
+    SSL_set_tlsext_host_name(stream.native_handle(), ap.host.c_str()); // OpenSSL macro
+#pragma GCC diagnostic pop
+    stream.set_verify_callback(boost::asio::ssl::host_name_verification(ap.host));
+}
+} // namespace boost::mqtt5
 #endif
 
 #include "alloc_counter.hpp"
@@ -38,6 +65,16 @@ using clock_type = std::chrono::steady_clock;
 namespace {
 
 std::int64_t g_fuse_footprint = 0;
+bool g_tls = false;
+
+const char* host() { return g_tls ? "localhost" : "127.0.0.1"; } // the certificate is for "localhost"
+
+boost::asio::ssl::context client_context(const Broker& broker) {
+    boost::asio::ssl::context ctx { boost::asio::ssl::context::tls_client };
+    ctx.set_verify_mode(boost::asio::ssl::verify_peer);
+    ctx.load_verify_file(broker.ca_file().string());
+    return ctx;
+}
 
 template <typename Pred>
 bool wait_for(Pred pred, std::chrono::milliseconds timeout) {
@@ -65,9 +102,11 @@ struct Result {
 class Subscriber {
 public:
     Subscriber(Broker& broker, const std::string& topic) {
+        // Plain TCP even in a TLS run, so the checker's own OpenSSL work is
+        // not counted against the library being measured.
         fusemqtt::ClientOptions o;
         o.host = "127.0.0.1";
-        o.port = broker.port_str();
+        o.port = std::to_string(broker.plain_port());
         o.client_id = "verify-" + topic;
         o.receive_buffer_size = 64 * 1024;
         fusemqtt::ClientCallbacks cb;
@@ -143,14 +182,15 @@ struct Measure {
 
 // ---- fuse-mqtt ---------------------------------------------------------------
 
-Result run_fuse(Broker& broker, const char* scenario, std::uint64_t n, const std::string& payload) {
+template <typename ClientT, typename... TransportArgs>
+Result run_fuse_with(Broker& broker, const char* scenario, std::uint64_t n, const std::string& payload, TransportArgs&... targs) {
     boost::asio::io_context io;
     auto guard = boost::asio::make_work_guard(io);
     std::thread t([&] { io.run(); });
 
     const bool outage = std::string_view(scenario) == "outage";
     fusemqtt::ClientOptions o;
-    o.host = "127.0.0.1";
+    o.host = host();
     o.port = broker.port_str();
     o.client_id = std::string("fuse-bench-") + scenario;
     o.outbound_slots = 4096;
@@ -161,7 +201,7 @@ Result run_fuse(Broker& broker, const char* scenario, std::uint64_t n, const std
     cb.on_connect = [&](bool) { connected = true; };
     cb.on_connection_lost = [&](const boost::system::error_code&) { connected = false; };
     const auto pre = alloc_counter::snapshot();
-    auto c = fusemqtt::TcpClient::create(io, o, cb);
+    auto c = ClientT::create(io, o, cb, targs...);
     g_fuse_footprint = alloc_counter::snapshot().live_bytes - pre.live_bytes;
     c->start();
     wait_for([&] { return connected.load(); }, 5s);
@@ -198,23 +238,32 @@ Result run_fuse(Broker& broker, const char* scenario, std::uint64_t n, const std
     return r;
 }
 
+Result run_fuse(Broker& broker, const char* scenario, std::uint64_t n, const std::string& payload) {
+    if (!g_tls)
+        return run_fuse_with<fusemqtt::TcpClient>(broker, scenario, n, payload);
+    auto ctx = client_context(broker);
+    return run_fuse_with<fusemqtt::TlsClient>(broker, scenario, n, payload, ctx);
+}
+
 // ---- Boost.MQTT5 -------------------------------------------------------------
 
 #ifdef HAVE_BOOST_MQTT5
-Result run_mqtt5(Broker& broker, const char* scenario, std::uint64_t n, const std::string& payload, bool from_io_thread) {
+template <typename MqttClient, typename... ClientArgs>
+Result run_mqtt5_with(Broker& broker, const char* scenario, std::uint64_t n, const std::string& payload, bool from_io_thread,
+    ClientArgs&&... cargs) {
     namespace mqtt5 = boost::mqtt5;
     boost::asio::io_context io;
     auto guard = boost::asio::make_work_guard(io);
     const bool outage = std::string_view(scenario) == "outage";
 
-    auto client = std::make_unique<mqtt5::mqtt_client<boost::asio::ip::tcp::socket>>(io);
-    client->brokers("127.0.0.1", broker.port()).credentials(std::string("mqtt5-bench-") + scenario).async_run(boost::asio::detached);
+    auto client = std::make_unique<MqttClient>(io, std::forward<ClientArgs>(cargs)...);
+    client->brokers(host(), broker.port()).credentials(std::string("mqtt5-bench-") + scenario).async_run(boost::asio::detached);
     std::thread t([&] { io.run(); });
 
     // Wait until connected: a QoS 1 publish completes only once acknowledged.
     std::atomic<bool> ready { false };
     boost::asio::post(io, [&] {
-        client->async_publish<mqtt5::qos_e::at_least_once>("bench/warmup", "x", mqtt5::retain_e::no, mqtt5::publish_props {},
+        client->template async_publish<mqtt5::qos_e::at_least_once>("bench/warmup", "x", mqtt5::retain_e::no, mqtt5::publish_props {},
             [&](mqtt5::error_code, mqtt5::reason_code, mqtt5::puback_props) { ready = true; });
     });
     wait_for([&] { return ready.load(); }, 5s);
@@ -240,7 +289,7 @@ Result run_mqtt5(Broker& broker, const char* scenario, std::uint64_t n, const st
     };
     publish_one = [&] {
         if (qos0)
-            client->async_publish<mqtt5::qos_e::at_most_once>(topic, payload, mqtt5::retain_e::no,
+            client->template async_publish<mqtt5::qos_e::at_most_once>(topic, payload, mqtt5::retain_e::no,
                 mqtt5::publish_props {}, [&](mqtt5::error_code ec) {
                     if (ec)
                         errors.fetch_add(1, std::memory_order_relaxed);
@@ -248,7 +297,7 @@ Result run_mqtt5(Broker& broker, const char* scenario, std::uint64_t n, const st
                     refill();
                 });
         else
-            client->async_publish<mqtt5::qos_e::at_least_once>(topic, payload, mqtt5::retain_e::no,
+            client->template async_publish<mqtt5::qos_e::at_least_once>(topic, payload, mqtt5::retain_e::no,
                 mqtt5::publish_props {}, [&](mqtt5::error_code ec, mqtt5::reason_code rc, mqtt5::puback_props) {
                     if (ec || rc)
                         errors.fetch_add(1, std::memory_order_relaxed);
@@ -295,6 +344,14 @@ Result run_mqtt5(Broker& broker, const char* scenario, std::uint64_t n, const st
     client.reset();
     return r;
 }
+
+Result run_mqtt5(Broker& broker, const char* scenario, std::uint64_t n, const std::string& payload, bool from_io_thread) {
+    namespace mqtt5 = boost::mqtt5;
+    if (!g_tls)
+        return run_mqtt5_with<mqtt5::mqtt_client<boost::asio::ip::tcp::socket>>(broker, scenario, n, payload, from_io_thread);
+    return run_mqtt5_with<mqtt5::mqtt_client<boost::asio::ssl::stream<boost::asio::ip::tcp::socket>, boost::asio::ssl::context>>(
+        broker, scenario, n, payload, from_io_thread, client_context(broker));
+}
 #endif
 
 } // namespace
@@ -302,21 +359,39 @@ Result run_mqtt5(Broker& broker, const char* scenario, std::uint64_t n, const st
 int main(int argc, char** argv) {
     std::uint64_t n = 100'000;
     std::size_t payload_size = 64;
-    for (int i = 1; i + 1 < argc; i += 2) {
+    bool pool = false;
+    for (int i = 1; i < argc; ++i) {
         const std::string_view a = argv[i];
-        if (a == "--messages")
-            n = std::strtoull(argv[i + 1], nullptr, 10);
-        else if (a == "--payload")
-            payload_size = std::strtoul(argv[i + 1], nullptr, 10);
+        if (a == "--messages" && i + 1 < argc)
+            n = std::strtoull(argv[++i], nullptr, 10);
+        else if (a == "--payload" && i + 1 < argc)
+            payload_size = std::strtoul(argv[++i], nullptr, 10);
+        else if (a == "--tls")
+            g_tls = true;
+        else if (a == "--openssl-pool")
+            pool = true;
+        else {
+            std::fprintf(stderr, "unknown argument: %s\n", argv[i]);
+            return 2;
+        }
+    }
+    // Before anything touches OpenSSL (the broker generates its certificate).
+    if (pool && !fusemqtt::openssl_pool::install()) {
+        std::fprintf(stderr, "openssl_pool::install() failed\n");
+        return 1;
     }
     if (!Broker::available()) {
         std::fprintf(stderr, "mosquitto not found (set MOSQUITTO or PATH)\n");
         return 1;
     }
     const std::string payload(payload_size, 'p');
-    Broker broker;
+    Broker::Options bo;
+    bo.tls = g_tls;
+    bo.plain_listener = g_tls; // for the delivery checker
+    Broker broker { bo };
 
-    std::printf("%llu messages, %zu-byte payload, topic of 28 bytes\n\n", static_cast<unsigned long long>(n), payload_size);
+    std::printf("%llu messages, %zu-byte payload, topic of 28 bytes, %s%s\n\n", static_cast<unsigned long long>(n),
+        payload_size, g_tls ? "TLS" : "plain TCP", pool ? ", OpenSSL pool installed (both libraries)" : "");
     std::printf("| %-23s | %-6s | %9s | %12s | %10s | %14s | %6s | %9s |\n", "library", "test", "messages", "msgs/s", "allocs/msg", "peak heap KiB", "failed", "delivered");
     std::printf("|-------------------------|--------|-----------|--------------|------------|----------------|--------|-----------|\n");
     for (const char* scenario : { "qos0", "qos1", "outage" }) {

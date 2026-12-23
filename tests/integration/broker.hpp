@@ -11,6 +11,7 @@ public:
     struct Options {
         bool persistence = false; // keep sessions across a graceful restart
         bool tls = false;         // TLS listener with a generated certificate for "localhost"
+        bool plain_listener = false; // with tls: also a plain TCP listener, on plain_port()
     };
 
     Broker();
@@ -28,6 +29,7 @@ public:
 
     unsigned short port() const { return port_; }
     std::string port_str() const { return std::to_string(port_); }
+    unsigned short plain_port() const { return plain_port_ ? plain_port_ : port_; }
 
     static bool available(); // mosquitto binary found
 
@@ -41,6 +43,7 @@ private:
     Options opts_;
     std::filesystem::path dir_;
     unsigned short port_ = 0;
+    unsigned short plain_port_ = 0;
     pid_t pid_ = -1;
 };
 

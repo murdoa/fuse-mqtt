@@ -7,6 +7,8 @@ nix develop
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFUSE_MQTT_BUILD_BENCHMARK=ON
 cmake --build build
 ./build/src_benchmark/fuse_mqtt_benchmark --messages 100000 --payload 64
+./build/src_benchmark/fuse_mqtt_benchmark --messages 100000 --tls                  # over TLS
+./build/src_benchmark/fuse_mqtt_benchmark --messages 100000 --tls --openssl-pool   # with the OpenSSL pool
 ```
 
 The benchmark starts a private mosquitto on localhost and counts every heap
@@ -69,7 +71,64 @@ fuse-mqtt allocates a fixed footprint once, at construction: 614 KiB for
 optional disk spool, fuse-mqtt could hold far more during an outage, on disk,
 still without allocating (see README).
 
-## Reading the results
+## TLS
+
+Same scenarios over TLS 1.3. Both libraries check the broker's certificate
+against a generated CA and check the host name (the benchmark adds host name
+checking to Boost.MQTT5 in the TLS hooks it leaves to the user). The checking
+subscriber connects to a second, plain listener on the same broker, so its own
+OpenSSL work is not counted against the library being measured.
+
+`--openssl-pool` installs fuse-mqtt's optional OpenSSL pool (see README). It
+is process-wide, so it applies to both libraries' OpenSSL calls.
+
+Same machine and versions, OpenSSL 3.5.9, run 2026-12-22. Median of five runs
+(range in brackets). Every run: 0 failed, every message delivered.
+
+### 100,000 messages, 64-byte payload, TLS
+
+| library                 | test   | msgs/s                 | allocs/msg | allocs/msg with pool | peak heap KiB |
+|-------------------------|--------|------------------------|------------|----------------------|---------------|
+| fuse-mqtt               | qos0   | 494k (291k to 679k)    | 0.19       | 0                    | 0.1           |
+| Boost.MQTT5 (posted)    | qos0   | 405k (403k to 411k)    | 15.3       | 15.1                 | 1,631         |
+| Boost.MQTT5 (io thread) | qos0   | 451k (304k to 453k)    | 13.3       | 13.1                 | 1,841         |
+| fuse-mqtt               | qos1   | 73.7k (61.4k to 77.1k) | 2.71       | 0                    | 0.1           |
+| Boost.MQTT5 (posted)    | qos1   | 30.8k (28.2k to 39.1k) | 25.7       | 21.8                 | 1,790         |
+| Boost.MQTT5 (io thread) | qos1   | 30.6k (29.0k to 35.5k) | 24.7       | 20.8                 | 1,822         |
+
+### 50,000 messages, 1 KiB payload, TLS
+
+| library                 | test   | msgs/s                 | allocs/msg | allocs/msg with pool | peak heap KiB |
+|-------------------------|--------|------------------------|------------|----------------------|---------------|
+| fuse-mqtt               | qos0   | 235k (142k to 240k)    | 0.28       | 0                    | 0.1           |
+| Boost.MQTT5 (posted)    | qos0   | 173k (143k to 217k)    | 15.5       | 15.1                 | 5,473         |
+| Boost.MQTT5 (io thread) | qos0   | 200k (134k to 223k)    | 13.5       | 13.1                 | 5,683         |
+| fuse-mqtt               | qos1   | 74.5k (41.9k to 75.6k) | 2.44       | 0                    | 0.1           |
+| Boost.MQTT5 (posted)    | qos1   | 29.9k (28.2k to 40.7k) | 25.4       | 21.7                 | 5,644         |
+| Boost.MQTT5 (io thread) | qos1   | 28.1k (26.3k to 32.9k) | 24.4       | 20.6                 | 5,698         |
+
+With the pool installed, throughput was the same within the run-to-run
+ranges (fuse-mqtt QoS 1: 79.0k and 74.4k messages/s). The outage scenario
+behaves as over plain TCP: fuse-mqtt keeps its newest 4,096 messages with no
+heap growth; Boost.MQTT5 grows its heap by about 32 MiB (64-byte payloads)
+or 65 MiB (1 KiB payloads, 50,000 messages, all held).
+
+### Reading the TLS results
+
+- **QoS 1:** fuse-mqtt is about 2.4 to 2.6 times faster, much as over plain
+  TCP. TLS costs both libraries about the same share.
+- **QoS 0:** fuse-mqtt is ahead on the medians (1.1 to 1.4 times), but the
+  ranges overlap widely, so treat it as roughly even.
+- **Allocations without the pool:** fuse-mqtt's are all inside OpenSSL. A QoS 0
+  write batch goes out as one large TLS record, so there are few records and
+  few allocations (0.2 to 0.3 per message). At QoS 1 each PUBACK arrives in a
+  small record of its own, and each record costs OpenSSL a few short-lived
+  blocks (about 2.5 per message). Heap use does not grow either way.
+- **With the pool:** fuse-mqtt makes no allocations at all. Boost.MQTT5 drops
+  by about 4 per message at QoS 1, the share that was OpenSSL's; the rest are
+  its own.
+
+## Reading the plain TCP results
 
 - **QoS 1:** fuse-mqtt is about 2.5 to 3 times faster. Each write carries a
   batch of queued messages, and nothing is allocated per message.
