@@ -82,9 +82,9 @@ which `nix build` runs against mosquitto.
       stop forcing `-O3`, remove GCC 8 workarounds (`-fconcepts`, tcb_span).
 - [x] **M7 Benchmark** against Boost.MQTT5 and record the results here.
       See [BENCHMARKS.md](BENCHMARKS.md). With every message delivered and
-      the same 4,096-message window: QoS 1 about 2.6 to 2.9 times faster,
-      QoS 0 1.07 to 1.3 times faster, 0 allocations per message against 13
-      to 17, and no heap growth.
+      the same 4,096-message window: QoS 1 about 2.5 to 3 times faster,
+      QoS 0 roughly even (ranges overlap), 0 allocations per message
+      (counted at the malloc level) against 13 to 18, and no heap growth.
 
 ## After 1.0
 
@@ -110,7 +110,9 @@ Agreed 2026-12-21, in this order:
        traffic, each with a random fault (link drop, black hole, slow link,
        broker restart, broker SIGKILL). Checks every message is acknowledged
        and delivered, and that heap, file descriptors and packet ids return
-       to their starting level after every round.
+       to their starting level after every round. A 30-minute run: 1,748
+       rounds, 4,588,098 messages all acknowledged, fds 16 to 16, heap within
+       1 KiB of its starting level.
 6. [x] aarch64: `nix build .#aarch64` cross-compiles and runs the whole test
        suite under qemu user-mode emulation (also a flake check on x86_64).
 7. [x] Optional disk spool (`include/fuse-mqtt/spool.hpp`): a fixed-size
