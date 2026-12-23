@@ -358,10 +358,24 @@ These build on the adapter interface once it exists.
 
 ### Milestones
 
-- [ ] **C1 Core cleanup:** move the platform-free headers to `core/`;
+- [x] **C1 Core cleanup:** move the platform-free headers to `core/`;
       constructors no longer throw (checked construction with an error
       result); caller-provided or fixed-capacity memory; own error enum (the
       Asio client maps it to `error_code`); the core-rules compile test.
+      Done 2026-12-22: `include/fuse-mqtt/core/` holds the codecs, wire
+      layer, topic matching, packet ids, outbound queue and subscription
+      table; the old paths forward to it. Core parts take their memory from
+      a `core::Arena` over a caller's block (the same code measures the size
+      needed) and report bad sizes through `valid()`; the Linux
+      `OutboundQueue`/`SubscriptionTable` own one heap block and keep
+      throwing. `errc` and `core::Error` live in `core/errors.hpp`;
+      `to_error_code()` maps them. `PacketIds` no longer uses `std::bitset`
+      (it pulls in `<string>`). The `fuse_mqtt_core_rules` test checks every
+      core include against an allowed list and the symbols of a
+      `-fno-exceptions -fno-rtti` build of every core part (no heap,
+      exceptions, RTTI, threads or atomics); it found `string_view::substr`
+      in topic matching (can throw), now replaced. A planted `<mutex>` and a
+      planted `new` both fail it.
 - [ ] **C2 Session engine:** extract the protocol state machine from
       `client.hpp` into `core/session.hpp`, both protocol versions, with
       partial-write handling. Unit tests with scripted bytes and fake time;

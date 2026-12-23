@@ -5,21 +5,10 @@
 #include <cstdint>
 #include <string>
 
+#include "core/errors.hpp"
+
 namespace fusemqtt {
 
-enum class errc {
-    connack_refused_protocol = 1,  // CONNACK return code 1
-    connack_refused_identifier,    // 2
-    connack_refused_server_unavailable, // 3
-    connack_refused_credentials,   // 4
-    connack_refused_not_authorized, // 5
-    connack_refused_unknown,
-    protocol_error,       // malformed or unexpected packet from the broker
-    keepalive_timeout,    // nothing received for 1.5 x keep alive
-    connect_timeout,      // no CONNACK within the connect timeout
-    stopped,              // the client was stopped
-    disconnected_by_broker, // MQTT 5: the broker sent DISCONNECT with reason code 0 (normal)
-};
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wnon-virtual-dtor"
@@ -39,6 +28,7 @@ public:
         case errc::connect_timeout: return "connect timeout";
         case errc::stopped: return "client stopped";
         case errc::disconnected_by_broker: return "disconnected by the broker";
+        case errc::transport: return "connection failed";
         }
         return "unknown error";
     }
@@ -117,6 +107,16 @@ inline boost::system::error_code connack_error(std::uint8_t return_code) {
     if (return_code >= 1 && return_code <= 5)
         return make_error_code(static_cast<errc>(return_code));
     return make_error_code(errc::connack_refused_unknown);
+}
+
+// A core error as an error_code. A transport failure is the platform's own
+// error, passed as `transport`.
+inline boost::system::error_code to_error_code(core::Error e, const boost::system::error_code& transport = {}) {
+    if (e.code == errc::transport && transport)
+        return transport;
+    if (e.reason != 0)
+        return { e.reason, reason_category() };
+    return make_error_code(e.code);
 }
 
 } // namespace fusemqtt

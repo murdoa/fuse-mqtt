@@ -8,10 +8,23 @@ ADD_LIB(LIB_ID          Catch2::Catch2
 
 # Unit tests: everything outside integration/
 file(GLOB_RECURSE TEST_SOURCES CONFIGURE_DEPENDS "*.cpp")
-list(FILTER TEST_SOURCES EXCLUDE REGEX "/integration/")
+list(FILTER TEST_SOURCES EXCLUDE REGEX "/integration/|/core_rules/")
 add_executable(fuse_mqtt_tests ${TEST_SOURCES})
 target_link_libraries(fuse_mqtt_tests PRIVATE fuse_mqtt_warnings fuse_mqtt_options Catch2::Catch2WithMain fuse_mqtt::fuse_mqtt)
 add_test(NAME fuse_mqtt_tests COMMAND fuse_mqtt_tests)
+
+# The core's rules (MCU-ready: no heap, exceptions, RTTI, threads or platform
+# headers): core_rules.cpp uses every core part and is built the way a
+# microcontroller build would be; the check inspects its includes and symbols.
+add_library(fuse_mqtt_core_rules OBJECT core_rules/core_rules.cpp)
+target_include_directories(fuse_mqtt_core_rules PRIVATE "${PROJECT_SOURCE_DIR}/include/")
+target_link_libraries(fuse_mqtt_core_rules PRIVATE fuse_mqtt_warnings Boost::headers)
+target_compile_features(fuse_mqtt_core_rules PRIVATE cxx_std_20)
+target_compile_options(fuse_mqtt_core_rules PRIVATE -fno-exceptions -fno-rtti -Os)
+add_test(NAME fuse_mqtt_core_rules
+  COMMAND ${CMAKE_COMMAND} "-DCORE_DIR=${PROJECT_SOURCE_DIR}/include/fuse-mqtt/core" "-DNM=${CMAKE_NM}"
+          "-DOBJECTS=$<JOIN:$<TARGET_OBJECTS:fuse_mqtt_core_rules>,,>"
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/core_rules/check_core.cmake")
 
 # Integration tests: run against a real mosquitto, and replace global
 # operator new to count allocations, so they live in their own binary.
