@@ -151,3 +151,7 @@ ctest --test-dir build   # integration tests need mosquitto on PATH
 
 Other options: `FUSE_MQTT_BUILD_APP`, `FUSE_MQTT_BUILD_BENCHMARK`, and
 `ENABLE_SANITIZER_ADDRESS` / `ENABLE_SANITIZER_UNDEFINED_BEHAVIOR`.
+
+Fuzzing (Clang): `nix build .#fuzz` builds and briefly runs both fuzzers; for
+a longer run, `result/bin/fuzz_client -max_total_time=3600 corpus-dir
+fuzz/corpus/client`. See `fuzz/CMakeLists.txt`.

@@ -100,6 +100,11 @@ TEST_CASE("decode_publish rejects malformed bodies", "[codec]") {
     REQUIRE_FALSE(codec::decode_publish(0x2, bytes { 0x00, 0x01, 'a', 0x00 })); // missing packet id byte
     REQUIRE_FALSE(codec::decode_publish(0x2, bytes { 0x00, 0x01, 'a', 0x00, 0x00 })); // packet id 0
     REQUIRE_FALSE(codec::decode_publish(0x6, bytes { 0x00, 0x01, 'a' }));     // QoS 3
+    // Topic names from the broker must not contain wildcards or NUL (found by fuzzing).
+    REQUIRE_FALSE(codec::decode_publish(0x0, bytes { 0x00, 0x03, 'a', 0x00, 'b' }));
+    REQUIRE_FALSE(codec::decode_publish(0x0, bytes { 0x00, 0x03, 'a', '/', '+' }));
+    REQUIRE_FALSE(codec::decode_publish(0x0, bytes { 0x00, 0x01, '#' }));
+    REQUIRE(codec::decode_publish(0x0, bytes { 0x00, 0x03, '$', '/', 'a' }));
 }
 
 TEST_CASE("control packets", "[codec]") {

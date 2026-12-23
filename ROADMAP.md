@@ -101,7 +101,11 @@ Agreed 2026-12-21, in this order:
        allocations inside C libraries are seen. Over TLS, C++ code makes no
        allocations; OpenSSL makes about 2.4 short-lived ones per message,
        with no heap growth.
-4. [ ] Fuzz the receive parser and codec (libFuzzer under sanitizers).
+4. [x] Fuzz the codec and the whole client (fed bytes as if from a broker)
+       with libFuzzer under ASan and UBSan; `nix flake check` runs both from
+       the committed corpus. Found: PUBLISH topic names from the broker were
+       not validated, so a NUL or wildcard reached the callback. Now a
+       protocol error, as MQTT 3.1.1 requires.
 5. [ ] Soak test: hours of random broker restarts and link faults; memory,
        file descriptors and packet ids stay flat, nothing lost.
 6. [ ] aarch64: cross-compile with Nix and run the tests under emulation.

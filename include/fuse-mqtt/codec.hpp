@@ -10,6 +10,8 @@
 #include <span>
 #include <string_view>
 
+#include "topic.hpp"
+
 namespace fusemqtt::codec {
 
 enum class PacketType : std::uint8_t {
@@ -352,6 +354,11 @@ inline std::optional<PublishView> decode_publish(std::uint8_t flags, std::span<c
     if (pos > body.size() || topic_len == 0)
         return std::nullopt;
     v.topic = std::string_view { reinterpret_cast<const char*>(body.data() + 2), topic_len };
+    // A topic name must not contain wildcards or NUL [MQTT-3.3.2-2, MQTT-1.5.3-2];
+    // the receiver must treat it as a protocol violation. (Not checked: that
+    // the rest is well-formed UTF-8.)
+    if (!topic::valid_name(v.topic))
+        return std::nullopt;
     if (v.qos > 0) {
         if (pos + 2 > body.size())
             return std::nullopt;

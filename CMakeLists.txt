@@ -8,6 +8,7 @@ project(fuse_mqtt
 option(FUSE_MQTT_ENABLE_TESTING "Build the tests" OFF)
 option(FUSE_MQTT_BUILD_APP "Build the example app" OFF)
 option(FUSE_MQTT_BUILD_BENCHMARK "Build the Boost.MQTT5 comparison benchmark" OFF)
+option(FUSE_MQTT_BUILD_FUZZERS "Build libFuzzer targets (requires Clang)" OFF)
 option(FUSE_MQTT_INSTALL "Generate install rules" ${PROJECT_IS_TOP_LEVEL})
 
 include(GNUInstallDirs)
@@ -83,4 +84,8 @@ endif()
 
 if(FUSE_MQTT_BUILD_BENCHMARK)
   add_subdirectory(src_benchmark)
+endif()
+
+if(FUSE_MQTT_BUILD_FUZZERS)
+  add_subdirectory(fuzz)
 endif()

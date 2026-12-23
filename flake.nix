@@ -49,11 +49,40 @@
           buildInputs = [ pkgs.boost pkgs.openssl ];
           cmakeFlags = [ "-DFUSE_MQTT_SOURCE_DIR=${pkgs.lib.cleanSource ./.}" ];
         };
+
+        # Fuzz the codec and the whole client (fed bytes as if from a broker)
+        # under ASan and UBSan, starting from the committed corpus.
+        fuzz = pkgs.clangStdenv.mkDerivation {
+          name = "fuse-mqtt-fuzz";
+          src = pkgs.lib.cleanSource ./.;
+          nativeBuildInputs = [ pkgs.cmake pkgs.ninja ];
+          buildInputs = [ pkgs.boost pkgs.openssl ];
+          hardeningDisable = [ "fortify" ]; # conflicts with ASan
+          cmakeFlags = [
+            "-DCMAKE_BUILD_TYPE=RelWithDebInfo"
+            "-DFUSE_MQTT_BUILD_FUZZERS=ON"
+            "-DENABLE_SANITIZER_ADDRESS=ON"
+            "-DENABLE_SANITIZER_UNDEFINED_BEHAVIOR=ON"
+          ];
+          doCheck = true;
+          checkPhase = ''
+            runHook preCheck
+            cp -r ../fuzz/corpus corpus && chmod -R u+w corpus
+            ./fuzz/fuzz_codec -seed=1 -runs=2000000 corpus/codec
+            ./fuzz/fuzz_client -seed=1 -runs=100000 corpus/client
+            runHook postCheck
+          '';
+          installPhase = ''
+            mkdir -p $out/bin
+            cp fuzz/fuzz_codec fuzz/fuzz_client $out/bin/
+          '';
+        };
       in {
         packages.default = fuse-mqtt;
+        packages.fuzz = fuzz;
 
         checks = {
-          inherit fuse-mqtt consumer-find-package consumer-subdirectory;
+          inherit fuse-mqtt consumer-find-package consumer-subdirectory fuzz;
         };
 
         devShells.default = pkgs.mkShell {
