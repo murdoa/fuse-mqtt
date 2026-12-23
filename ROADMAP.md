@@ -195,10 +195,25 @@ plain filters (`$share/...`) without special handling.
       The fuzzer's MQTT 5 mode re-encodes every accepted PUBLISH and checks
       the result decodes to the same message and re-encodes to the same
       bytes: 13 million inputs, no failures.
-- [ ] **V2 Client core:** `ClientOptions::protocol`; connect, publish,
+- [x] **V2 Client core:** `ClientOptions::protocol`; connect, publish,
       subscribe and receive over MQTT 5; CONNACK limits honoured; reason
       codes reported; broker DISCONNECT handled. Existing integration suite
       parameterised over both versions.
+      Done 2026-12-22. One client, switched at run time; only encoding,
+      decoding and the handling of CONNACK, acks and DISCONNECT differ.
+      Server Keep Alive and an assigned client identifier are used; the
+      other CONNACK limits are recorded in stats (enforced in V3). Reason
+      codes: refused CONNACK and broker DISCONNECT as errors in
+      `reason_category()`, `on_publish_refused`, `on_subscribe_result`,
+      `on_unsubscribe_result`. CTest runs both integration binaries under
+      3.1.1 and 5 (`FUSE_MQTT_PROTOCOL`). New tests against mosquitto
+      (limits, takeover DISCONNECT, refused CONNACK and publish, session
+      resumed with an assigned id) and against `ScriptBroker`, a scripted
+      in-process broker for what mosquitto will not do (refused SUBACK,
+      UNSUBACK codes, AUTH, unoffered topic alias, malformed properties,
+      the bytes of CONNECT, SUBSCRIBE and PUBLISH). The client fuzzer runs
+      both versions; it found an undefined `memcpy` from a NULL topic for a
+      refused PUBACK with an unknown packet id (fixed, input kept).
 - [ ] **V3 Flow control and sizes:** Receive Maximum both ways; Maximum
       Packet Size both ways; Maximum QoS and Retain Available enforced.
 - [ ] **V4 Properties and aliases:** publish options and received message

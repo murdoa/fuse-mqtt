@@ -4,7 +4,8 @@
 // receive path (framing, partial packets, oversize skipping, CONNACK,
 // SUBACK/UNSUBACK, PUBACK, incoming PUBLISH and the PUBACK ring) runs exactly
 // as it does on a socket. Everything the client writes back must be
-// well-formed MQTT.
+// well-formed MQTT. Bit 7 of the first byte selects MQTT 5 (the byte is also
+// the first chunk length, as before).
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -32,6 +33,7 @@ struct Input {
     bool exhausted = false;
     std::vector<std::uint8_t> written; // client -> broker bytes, parsed as they arrive
     std::size_t parsed = 0;
+    bool v5 = false;
 };
 
 class FuzzTransport {
@@ -103,8 +105,11 @@ private:
             const auto t = static_cast<unsigned>(h.type);
             check(t == 1 /*CONNECT*/ || t == 3 /*PUBLISH*/ || t == 4 /*PUBACK*/ || t == 8 /*SUBSCRIBE*/
                 || t == 10 /*UNSUBSCRIBE*/ || t == 12 /*PINGREQ*/ || t == 14 /*DISCONNECT*/);
+            const auto body = rest.subspan(h.header_length, h.remaining_length);
             if (t == 3)
-                check(codec::decode_publish(h.flags, rest.subspan(h.header_length, h.remaining_length)).has_value());
+                check(in_->v5 ? codec::v5::decode_publish(h.flags, body).has_value() : codec::decode_publish(h.flags, body).has_value());
+            if (t == 1)
+                check(body.size() > 6 && body[6] == (in_->v5 ? 5 : 4)); // protocol level
             in_->parsed += h.total_length();
         }
     }
@@ -121,9 +126,11 @@ using FuzzClient = Client<FuzzTransport>;
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
     Input in { { data, size } };
+    in.v5 = size > 0 && (data[0] & 0x80u) != 0;
     boost::asio::io_context io;
 
     ClientOptions o;
+    o.protocol = in.v5 ? Protocol::V5 : Protocol::V311;
     o.client_id = "fuzz";
     o.outbound_slots = 8;
     o.outbound_slot_size = 128;
@@ -145,6 +152,17 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         check(topic::valid_name(m.topic) || m.topic.empty());
     };
     cb.on_suback = [&](std::uint64_t tag, std::string_view f, bool) { sink += tag + f.size(); };
+    cb.on_subscribe_result = [&](std::uint64_t, std::string_view f, std::uint8_t rc) {
+        for (char ch : f)
+            sink += static_cast<unsigned char>(ch);
+        sink += rc;
+    };
+    cb.on_unsubscribe_result = [&](std::string_view f, std::uint8_t rc) { sink += f.size() + rc; };
+    cb.on_publish_refused = [&](std::string_view t, std::uint8_t rc) {
+        for (char ch : t)
+            sink += static_cast<unsigned char>(ch);
+        sink += rc;
+    };
 
     auto c = FuzzClient::create(io, o, cb, &in);
     c->subscribe("a/+/c", 1, 1);

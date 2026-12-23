@@ -288,7 +288,9 @@ TEST_CASE("memory does not grow while the broker is down", "[integration][ceilin
 
 TEST_CASE("QoS 1: nothing lost across a graceful broker restart", "[integration][qos1]") {
     REQUIRE_BROKER();
-    Broker broker { Broker::Options { .persistence = true } };
+    Broker::Options bo;
+    bo.persistence = true;
+    Broker broker { bo };
     IoThread t;
 
     constexpr std::uint64_t N = 5'000;

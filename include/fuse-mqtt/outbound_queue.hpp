@@ -21,6 +21,7 @@
 #include <memory>
 #include <span>
 #include <stdexcept>
+#include <string_view>
 
 #include "codec.hpp"
 #include "packet_ids.hpp"
@@ -210,6 +211,29 @@ public:
     }
 
     State state(Index i) const { return meta_[i].state; }
+
+    // Topic of the inflight QoS 1 message with this packet id (empty if
+    // none). Read from the encoded PUBLISH, whose layout is the same in MQTT
+    // 3.1.1 and 5 up to the topic.
+    std::string_view topic_of(std::uint16_t packet_id) const {
+        for (Index i = inflight_.head; i != npos; i = meta_[i].next) {
+            const Meta& m = meta_[i];
+            if (m.qos == 0 || m.packet_id != packet_id)
+                continue;
+            const auto e = encoded(i);
+            std::size_t pos = 1;
+            while (pos < e.size() && (e[pos] & 0x80u) != 0) // remaining length
+                ++pos;
+            ++pos;
+            if (pos + 2 > e.size())
+                return {};
+            const std::size_t len = static_cast<std::size_t>((e[pos] << 8) | e[pos + 1]);
+            if (pos + 2 + len > e.size())
+                return {};
+            return { reinterpret_cast<const char*>(e.data() + pos + 2), len };
+        }
+        return {};
+    }
 
 private:
     struct Meta {

@@ -12,6 +12,9 @@ public:
         bool persistence = false; // keep sessions across a graceful restart
         bool tls = false;         // TLS listener with a generated certificate for "localhost"
         bool plain_listener = false; // with tls: also a plain TCP listener, on plain_port()
+        std::string acl;          // contents of an ACL file (mosquitto format), if any
+        std::string extra_config; // appended to mosquitto.conf
+        bool allow_anonymous = true;
     };
 
     Broker();

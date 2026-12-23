@@ -3,6 +3,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
+#include <string_view>
 #include <memory>
 #include <string>
 #include <thread>
@@ -40,8 +42,16 @@ bool wait_for(Pred pred, std::chrono::milliseconds timeout = std::chrono::second
     return true;
 }
 
+// The protocol every test runs with: FUSE_MQTT_PROTOCOL=5 for MQTT 5, else
+// 3.1.1. CTest runs the integration binaries once for each.
+inline fusemqtt::Protocol test_protocol() {
+    const char* p = std::getenv("FUSE_MQTT_PROTOCOL");
+    return p && std::string_view { p } == "5" ? fusemqtt::Protocol::V5 : fusemqtt::Protocol::V311;
+}
+
 inline fusemqtt::ClientOptions local_options(const std::string& port, const std::string& client_id) {
     fusemqtt::ClientOptions o;
+    o.protocol = test_protocol();
     o.host = "127.0.0.1";
     o.port = port;
     o.client_id = client_id;

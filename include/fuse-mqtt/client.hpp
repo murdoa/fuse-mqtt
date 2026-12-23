@@ -1,7 +1,7 @@
 #ifndef FUSE_MQTT_CLIENT_HPP
 #define FUSE_MQTT_CLIENT_HPP
 
-// fuse-mqtt client: MQTT 3.1.1, QoS 0/1, publish and subscribe, with all
+// fuse-mqtt client: MQTT 3.1.1 or 5, QoS 0/1, publish and subscribe, with all
 // memory sized at construction and no heap allocation once connected.
 //
 // Threading
@@ -25,9 +25,22 @@
 //   resume the session (clean_session = 0) so the broker keeps queued
 //   messages and subscriptions. If the broker did not keep the session,
 //   subscriptions are restored automatically.
+//
+// MQTT 5 (ClientOptions::protocol)
+//   The same client, with MQTT 5 packets. `clean_session` sets Clean Start on
+//   the first connection; how long the broker keeps the session is the
+//   Session Expiry Interval (`session_expiry_interval`; if unset, 0 with
+//   clean_session and "never" without, which matches 3.1.1). Reason codes
+//   reach the caller: a refused CONNACK or a DISCONNECT from the broker as
+//   the error passed to on_connection_lost (category reason_category()),
+//   PUBACK errors through on_publish_refused, SUBACK and UNSUBACK codes
+//   through on_subscribe_result and on_unsubscribe_result.
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
@@ -45,6 +58,7 @@
 #include <boost/asio/write.hpp>
 
 #include "codec.hpp"
+#include "codec5.hpp"
 #include "errors.hpp"
 #include "handler_memory.hpp"
 #include "outbound_queue.hpp"
@@ -63,7 +77,11 @@ struct WillOptions {
     bool retain = false;
 };
 
+enum class Protocol { V311, V5 };
+
 struct ClientOptions {
+    Protocol protocol = Protocol::V311;
+
     // Broker and session
     std::string host = "localhost";
     std::string port = "1883";
@@ -73,6 +91,9 @@ struct ClientOptions {
     std::optional<WillOptions> will;
     std::optional<std::string> username;
     std::optional<std::string> password;
+    // MQTT 5: seconds the broker keeps the session after a disconnect
+    // (0xFFFFFFFF: never expires). Unset: 0 with clean_session, else never.
+    std::optional<std::uint32_t> session_expiry_interval;
 
     // Memory bounds
     std::size_t outbound_slots = 256;
@@ -157,6 +178,19 @@ struct ClientStats {
     // connection
     std::uint64_t connects = 0;
     std::uint64_t connection_losses = 0;
+    // MQTT 5 (zero in 3.1.1)
+    std::uint64_t publish_refused = 0;      // PUBACKs with an error reason code (those messages were not accepted)
+    std::uint8_t last_publish_refusal = 0;  // its reason code
+    std::uint64_t broker_disconnects = 0;   // DISCONNECTs received from the broker
+    std::uint8_t last_disconnect_reason = 0;
+    // What the broker allows, from the last CONNACK (MQTT 5; 3.1.1 brokers
+    // state no limits, and the defaults below apply)
+    std::uint16_t server_receive_maximum = 65'535;
+    std::uint32_t server_maximum_packet_size = 0; // 0: no limit
+    std::uint8_t server_maximum_qos = 2;
+    bool server_retain_available = true;
+    std::uint16_t server_topic_alias_maximum = 0;
+    std::uint16_t keep_alive_seconds = 0;         // in effect: ours, or the broker's Server Keep Alive
     // diagnostics: async operations that had to use the heap
     std::uint64_t handler_heap_fallbacks = 0;
 };
@@ -167,6 +201,16 @@ struct ClientCallbacks {
     std::function<void(const Message&)> on_message;
     // granted is false if the broker refused the subscription
     std::function<void(std::uint64_t tag, std::string_view filter, bool granted)> on_suback;
+    // As on_suback, with the broker's code: the granted QoS (0 or 1), or a
+    // failure (0x80 and up; in MQTT 5 the reason, e.g. 0x87 not authorized).
+    std::function<void(std::uint64_t tag, std::string_view filter, std::uint8_t reason_code)> on_subscribe_result;
+    // UNSUBACK: 0 in 3.1.1; in MQTT 5 the reason code (0x11: there was no
+    // such subscription).
+    std::function<void(std::string_view filter, std::uint8_t reason_code)> on_unsubscribe_result;
+    // MQTT 5: the broker acknowledged a QoS 1 message with an error reason
+    // code (e.g. 0x87 not authorized, 0x97 quota exceeded). The message is
+    // not retried. `topic` is a view valid during the call.
+    std::function<void(std::string_view topic, std::uint8_t reason_code)> on_publish_refused;
 };
 
 template <typename Transport>
@@ -194,14 +238,20 @@ public:
         , rx_ { std::make_unique<std::uint8_t[]>(rx_cap_) }
         , acks_ { std::make_unique<std::uint16_t[]>(std::max<std::size_t>(opts_.max_pending_acks, 1)) }
         , acks_cap_ { std::max<std::size_t>(opts_.max_pending_acks, 1) }
-        , ctrl_ { std::make_unique<std::uint8_t[]>(codec::pingreq_size + codec::puback_size * acks_cap_) }
-        , sub_buf_ { std::make_unique<std::uint8_t[]>(std::max(codec::subscribe_size(opts_.max_filter_length), codec::unsubscribe_size(opts_.max_filter_length))) }
+        , ctrl_ { std::make_unique<std::uint8_t[]>(
+              std::max(codec::pingreq_size + codec::puback_size * acks_cap_, codec::v5::disconnect_max_size)) }
+        , sub_buf_size_ { std::max({ codec::subscribe_size(opts_.max_filter_length), codec::unsubscribe_size(opts_.max_filter_length),
+              codec::v5::subscribe_size(opts_.max_filter_length), codec::v5::unsubscribe_size(opts_.max_filter_length) }) }
+        , sub_buf_ { std::make_unique<std::uint8_t[]>(sub_buf_size_) }
         , batch_cap_ { std::max<std::size_t>(opts_.max_write_batch, 1) }
         , batch_items_ { std::make_unique<OutboundQueue::Index[]>(batch_cap_) }
         , bufs_ { std::make_unique<boost::asio::const_buffer[]>(batch_cap_ + 2) }
+        , v5_ { opts_.protocol == Protocol::V5 }
         , clean_session_ { opts_.clean_session }
+        , keep_alive_ { opts_.keep_alive_seconds }
         , backoff_ { opts_.reconnect_delay_min } {
-        if (opts_.client_id.empty() && !opts_.clean_session)
+        // MQTT 5 lets the broker assign an identifier, which is then reused.
+        if (opts_.client_id.empty() && !opts_.clean_session && !v5_)
             throw std::invalid_argument("an empty client_id requires clean_session");
         if (!opts_.spool.path.empty()) {
             spool_ = std::make_unique<FileSpool>(opts_.spool, opts_.outbound_slot_size, opts_.outbound_slots);
@@ -212,18 +262,10 @@ public:
         }
         if (opts_.will && !topic::valid_name(opts_.will->topic))
             throw std::invalid_argument("invalid will topic");
-        connect_fields_.client_id = opts_.client_id;
-        connect_fields_.keep_alive = opts_.keep_alive_seconds;
-        if (opts_.will) {
-            const auto& w = *opts_.will;
-            connect_fields_.will = codec::Will { w.topic,
-                { reinterpret_cast<const std::uint8_t*>(w.payload.data()), w.payload.size() }, w.qos, w.retain };
-        }
-        if (opts_.username)
-            connect_fields_.username = std::string_view { *opts_.username };
-        if (opts_.password)
-            connect_fields_.password = std::string_view { *opts_.password };
-        connect_buf_ = std::make_unique<std::uint8_t[]>(codec::connect_size(connect_fields_));
+        if (v5_)
+            init_connect_v5();
+        else
+            init_connect_v311();
     }
 
     Client(const Client&) = delete;
@@ -264,7 +306,7 @@ public:
             return PublishResult::InvalidTopic;
         if (qos > 1)
             return PublishResult::InvalidQoS;
-        const std::size_t size = codec::publish_size(topic_name.size(), payload.size(), qos);
+        const std::size_t size = publish_size(topic_name, payload.size(), qos);
         if (size == 0 || size > queue_.slot_size()) {
             too_large_.fetch_add(1, std::memory_order_relaxed);
             return PublishResult::TooLarge;
@@ -312,7 +354,7 @@ public:
                     return PublishResult::Rejected;
                 }
             }
-            const std::size_t written = codec::encode_publish(queue_.slot_data(slot), topic_name, payload, qos, retain, false, packet_id);
+            const std::size_t written = encode_publish(queue_.slot_data(slot), topic_name, payload, qos, retain, packet_id);
             queue_.commit(slot, written, qos, packet_id);
         }
         wake();
@@ -392,12 +434,94 @@ public:
         s.skipped_oversize = skipped_oversize_.load();
         s.connects = connects_.load();
         s.connection_losses = connection_losses_.load();
+        {
+            std::lock_guard lock { mutex_ };
+            s.publish_refused = publish_refused_;
+            s.last_publish_refusal = last_publish_refusal_;
+            s.broker_disconnects = broker_disconnects_;
+            s.last_disconnect_reason = last_disconnect_reason_;
+            s.server_receive_maximum = server_.receive_maximum;
+            s.server_maximum_packet_size = server_.maximum_packet_size;
+            s.server_maximum_qos = server_.maximum_qos;
+            s.server_retain_available = server_.retain_available;
+            s.server_topic_alias_maximum = server_.topic_alias_maximum;
+            s.keep_alive_seconds = server_.keep_alive;
+        }
         s.handler_heap_fallbacks = read_slot_.fallbacks() + write_slot_.fallbacks() + timer_slot_.fallbacks() + wake_slot_.fallbacks();
         return s;
     }
 
 private:
     enum class State { Idle, Connecting, AwaitConnack, Connected, Backoff, Stopping, Stopped };
+
+    // ---- protocol version -------------------------------------------------
+
+    std::size_t publish_size(std::string_view topic_name, std::size_t payload_len, std::uint8_t qos) const {
+        return v5_ ? codec::v5::publish_size(topic_name, payload_len, qos) : codec::publish_size(topic_name.size(), payload_len, qos);
+    }
+
+    std::size_t encode_publish(std::span<std::uint8_t> out, std::string_view topic_name, std::span<const std::uint8_t> payload,
+        std::uint8_t qos, bool retain, std::uint16_t packet_id) const {
+        return v5_ ? codec::v5::encode_publish(out, topic_name, payload, qos, retain, false, packet_id)
+                   : codec::encode_publish(out, topic_name, payload, qos, retain, false, packet_id);
+    }
+
+    void init_connect_v311() {
+        connect_fields_.client_id = opts_.client_id;
+        connect_fields_.keep_alive = opts_.keep_alive_seconds;
+        if (opts_.will) {
+            const auto& w = *opts_.will;
+            connect_fields_.will = codec::Will { w.topic,
+                { reinterpret_cast<const std::uint8_t*>(w.payload.data()), w.payload.size() }, w.qos, w.retain };
+        }
+        if (opts_.username)
+            connect_fields_.username = std::string_view { *opts_.username };
+        if (opts_.password)
+            connect_fields_.password = std::string_view { *opts_.password };
+        connect_buf_size_ = codec::connect_size(connect_fields_);
+        connect_buf_ = std::make_unique<std::uint8_t[]>(connect_buf_size_);
+    }
+
+    void init_connect_v5() {
+        auto& c = connect_fields5_;
+        c.client_id = opts_.client_id;
+        c.keep_alive = opts_.keep_alive_seconds;
+        c.properties.session_expiry
+            = opts_.session_expiry_interval.value_or(opts_.clean_session ? 0u : 0xFFFF'FFFFu);
+        if (opts_.will) {
+            const auto& w = *opts_.will;
+            codec::v5::Will will;
+            will.topic = w.topic;
+            will.payload = { reinterpret_cast<const std::uint8_t*>(w.payload.data()), w.payload.size() };
+            will.qos = w.qos;
+            will.retain = w.retain;
+            c.will = will;
+        }
+        if (opts_.username)
+            c.username = std::string_view { *opts_.username };
+        if (opts_.password)
+            c.password = std::span<const std::uint8_t> { reinterpret_cast<const std::uint8_t*>(opts_.password->data()),
+                opts_.password->size() };
+        // Room for the longest identifier the broker may assign.
+        const auto id = c.client_id;
+        c.client_id = std::string_view { assigned_id_.data(), std::max(id.size(), assigned_id_.size()) };
+        connect_buf_size_ = codec::v5::connect_size(c);
+        c.client_id = id;
+        if (connect_buf_size_ == 0)
+            throw std::invalid_argument("CONNECT fields too long");
+        connect_buf_ = std::make_unique<std::uint8_t[]>(connect_buf_size_);
+    }
+
+    std::size_t encode_connect() {
+        if (!v5_) {
+            connect_fields_.clean_session = clean_session_;
+            return codec::encode_connect({ connect_buf_.get(), connect_buf_size_ }, connect_fields_);
+        }
+        connect_fields5_.clean_start = clean_session_;
+        if (opts_.client_id.empty() && assigned_id_len_ > 0)
+            connect_fields5_.client_id = { assigned_id_.data(), assigned_id_len_ };
+        return codec::v5::encode_connect({ connect_buf_.get(), connect_buf_size_ }, connect_fields5_);
+    }
 
     // ---- disk spool (mutex_ held) -------------------------------------------
 
@@ -460,7 +584,7 @@ private:
                 spool_->release(r->seq);
                 break;
             }
-            const auto n = codec::encode_publish(queue_.slot_data(slot), r->topic, r->payload, r->qos, r->retain, false, packet_id);
+            const auto n = encode_publish(queue_.slot_data(slot), r->topic, r->payload, r->qos, r->retain, packet_id);
             if (n == 0) { // cannot happen: appended messages fit a slot
                 if (packet_id)
                     ids_.release(packet_id);
@@ -574,8 +698,7 @@ private:
         last_rx_ = last_tx_ = clock::now();
         start_read();
 
-        connect_fields_.clean_session = clean_session_;
-        connect_len_ = codec::encode_connect({ connect_buf_.get(), codec::connect_size(connect_fields_) }, connect_fields_);
+        connect_len_ = encode_connect();
         if (write_in_progress_)
             connect_write_wanted_ = true; // a write from the old connection is still finishing
         else
@@ -599,6 +722,39 @@ private:
             connection_lost(connack_error(c.return_code));
             return;
         }
+        {
+            std::lock_guard lock { mutex_ };
+            server_ = ServerLimits {};
+            server_.keep_alive = opts_.keep_alive_seconds;
+        }
+        keep_alive_ = opts_.keep_alive_seconds;
+        connected_ok(c.session_present);
+    }
+
+    void on_connack_v5(const codec::v5::Connack& c) {
+        if (codec::v5::reason::is_error(c.reason_code)) {
+            connection_lost(reason_error(c.reason_code, errc::protocol_error));
+            return;
+        }
+        keep_alive_ = c.server_keep_alive.value_or(opts_.keep_alive_seconds);
+        {
+            std::lock_guard lock { mutex_ };
+            server_.receive_maximum = c.receive_maximum;
+            server_.maximum_packet_size = c.maximum_packet_size;
+            server_.maximum_qos = c.maximum_qos;
+            server_.retain_available = c.retain_available;
+            server_.topic_alias_maximum = c.topic_alias_maximum;
+            server_.keep_alive = keep_alive_;
+        }
+        // Keep an assigned identifier to resume the session with.
+        if (!c.assigned_client_identifier.empty() && c.assigned_client_identifier.size() <= assigned_id_.size()) {
+            std::memcpy(assigned_id_.data(), c.assigned_client_identifier.data(), c.assigned_client_identifier.size());
+            assigned_id_len_ = c.assigned_client_identifier.size();
+        }
+        connected_ok(c.session_present);
+    }
+
+    void connected_ok(bool session_present) {
         state_ = State::Connected;
         connected_.store(true, std::memory_order_release);
         clean_session_ = false; // resume the session on reconnect
@@ -606,10 +762,10 @@ private:
         connects_.fetch_add(1, std::memory_order_relaxed);
         {
             std::lock_guard lock { mutex_ };
-            subs_.connected(c.session_present);
+            subs_.connected(session_present);
         }
         if (cb_.on_connect)
-            cb_.on_connect(c.session_present);
+            cb_.on_connect(session_present);
         pump_write();
     }
 
@@ -671,9 +827,9 @@ private:
             break;
         case State::Connected:
         case State::Stopping: {
-            if (opts_.keep_alive_seconds == 0)
+            if (keep_alive_ == 0)
                 break;
-            const auto ka = std::chrono::milliseconds { 1000 * std::int64_t { opts_.keep_alive_seconds } };
+            const auto ka = std::chrono::milliseconds { 1000 * std::int64_t { keep_alive_ } };
             if (now - last_rx_ > ka + ka / 2) {
                 connection_lost(make_error_code(errc::keepalive_timeout));
                 break;
@@ -728,10 +884,16 @@ private:
                 const std::uint16_t id = ids_.acquire();
                 if (id != 0) {
                     const auto& e = subs_.entry(si);
-                    const std::span<std::uint8_t> out { sub_buf_.get(), codec::subscribe_size(subs_.max_filter_length()) };
-                    const std::size_t len = e.state == SubscriptionTable::State::WantSubscribe
-                        ? codec::encode_subscribe(out, id, subs_.filter(si), e.qos)
-                        : codec::encode_unsubscribe(out, id, subs_.filter(si));
+                    const std::span<std::uint8_t> out { sub_buf_.get(), sub_buf_size_ };
+                    const bool sub = e.state == SubscriptionTable::State::WantSubscribe;
+                    std::size_t len = 0;
+                    if (!v5_)
+                        len = sub ? codec::encode_subscribe(out, id, subs_.filter(si), e.qos)
+                                  : codec::encode_unsubscribe(out, id, subs_.filter(si));
+                    else if (sub)
+                        len = codec::v5::encode_subscribe(out, id, subs_.filter(si), codec::v5::SubscribeOptions { .qos = e.qos });
+                    else
+                        len = codec::v5::encode_unsubscribe(out, id, subs_.filter(si));
                     subs_.mark_sent(si, id);
                     bufs_[nbufs++] = boost::asio::const_buffer { sub_buf_.get(), len };
                     batch_has_sub_ = true;
@@ -924,12 +1086,25 @@ private:
     void handle_packet(const codec::Header& h, std::span<const std::uint8_t> body) {
         using codec::PacketType;
         if (state_ == State::AwaitConnack) {
+            if (v5_) {
+                const auto c = h.type == PacketType::CONNACK ? codec::v5::decode_connack(body) : std::nullopt;
+                if (!c) {
+                    connection_lost(make_error_code(errc::protocol_error));
+                    return;
+                }
+                on_connack_v5(*c);
+                return;
+            }
             const auto c = h.type == PacketType::CONNACK ? codec::decode_connack(body) : std::nullopt;
             if (!c) {
                 connection_lost(make_error_code(errc::protocol_error));
                 return;
             }
             on_connack(*c);
+            return;
+        }
+        if (v5_) {
+            handle_packet_v5(h, body);
             return;
         }
         switch (h.type) {
@@ -939,16 +1114,7 @@ private:
                 connection_lost(make_error_code(errc::protocol_error));
                 return;
             }
-            received_.fetch_add(1, std::memory_order_relaxed);
-            Message m { p->topic, p->payload, p->qos, p->retain, p->dup, false, 0 };
-            {
-                std::lock_guard lock { mutex_ };
-                m.matched = subs_.match(p->topic, m.tag);
-            }
-            if (cb_.on_message)
-                cb_.on_message(m);
-            if (p->qos == 1)
-                acks_[acks_count_++] = p->packet_id;
+            deliver(p->topic, p->payload, p->qos, p->retain, p->dup, p->packet_id);
             break;
         }
         case PacketType::PUBACK: {
@@ -957,18 +1123,7 @@ private:
                 connection_lost(make_error_code(errc::protocol_error));
                 return;
             }
-            bool drained = false;
-            bool refilled = false;
-            {
-                std::lock_guard lock { mutex_ };
-                queue_.ack(*id, ids_);
-                refilled = after_release_locked(drained);
-            }
-            space_cv_.notify_all();
-            if (drained)
-                drained_cv_.notify_all();
-            if (refilled)
-                wake(); // messages moved in from the spool need writing
+            on_puback(*id, codec::v5::reason::success);
             break;
         }
         case PacketType::SUBACK: {
@@ -977,21 +1132,7 @@ private:
                 connection_lost(make_error_code(errc::protocol_error));
                 return;
             }
-            const bool granted = s->return_code != 0x80;
-            std::uint64_t tag = 0;
-            std::string_view filter;
-            SubscriptionTable::Index i;
-            {
-                std::lock_guard lock { mutex_ };
-                i = subs_.suback(s->packet_id, granted, ids_);
-                if (i != SubscriptionTable::npos) {
-                    tag = subs_.entry(i).tag;
-                    filter = subs_.filter(i);
-                }
-            }
-            if (i != SubscriptionTable::npos && cb_.on_suback)
-                cb_.on_suback(tag, filter, granted);
-            pump_write(); // a queued (un)subscribe may follow
+            on_suback(s->packet_id, s->return_code);
             break;
         }
         case PacketType::UNSUBACK: {
@@ -1000,11 +1141,7 @@ private:
                 connection_lost(make_error_code(errc::protocol_error));
                 return;
             }
-            {
-                std::lock_guard lock { mutex_ };
-                subs_.unsuback(*id, ids_);
-            }
-            pump_write();
+            on_unsuback(*id, codec::v5::reason::success);
             break;
         }
         case PacketType::PINGRESP:
@@ -1013,6 +1150,148 @@ private:
             connection_lost(make_error_code(errc::protocol_error));
             break;
         }
+    }
+
+    void handle_packet_v5(const codec::Header& h, std::span<const std::uint8_t> body) {
+        using codec::PacketType;
+        namespace v5 = codec::v5;
+        switch (h.type) {
+        case PacketType::PUBLISH: {
+            const auto p = v5::decode_publish(h.flags, body);
+            // No topic aliases were offered, so a PUBLISH must name its topic.
+            if (!p || p->qos > 1 || p->topic.empty()) {
+                connection_lost(make_error_code(errc::protocol_error));
+                return;
+            }
+            deliver(p->topic, p->payload, p->qos, p->retain, p->dup, p->packet_id);
+            break;
+        }
+        case PacketType::PUBACK: {
+            const auto a = v5::decode_ack(body);
+            if (!a) {
+                connection_lost(make_error_code(errc::protocol_error));
+                return;
+            }
+            on_puback(a->packet_id, a->reason_code);
+            break;
+        }
+        case PacketType::SUBACK: {
+            const auto s = v5::decode_suback(body);
+            if (!s || s->reason_codes.size() != 1) { // one filter per SUBSCRIBE
+                connection_lost(make_error_code(errc::protocol_error));
+                return;
+            }
+            on_suback(s->packet_id, s->reason_codes[0]);
+            break;
+        }
+        case PacketType::UNSUBACK: {
+            const auto s = v5::decode_unsuback(body);
+            if (!s || s->reason_codes.size() != 1) {
+                connection_lost(make_error_code(errc::protocol_error));
+                return;
+            }
+            on_unsuback(s->packet_id, s->reason_codes[0]);
+            break;
+        }
+        case PacketType::DISCONNECT: {
+            const auto d = v5::decode_disconnect(body);
+            if (!d) {
+                connection_lost(make_error_code(errc::protocol_error));
+                return;
+            }
+            {
+                std::lock_guard lock { mutex_ };
+                ++broker_disconnects_;
+                last_disconnect_reason_ = d->reason_code;
+            }
+            connection_lost(reason_error(d->reason_code, errc::disconnected_by_broker));
+            break;
+        }
+        case PacketType::PINGRESP:
+            break;
+        default: // including AUTH: no authentication method was offered
+            connection_lost(make_error_code(errc::protocol_error));
+            break;
+        }
+    }
+
+    // A received PUBLISH, either version.
+    void deliver(std::string_view topic_name, std::span<const std::uint8_t> payload, std::uint8_t qos, bool retain, bool dup,
+        std::uint16_t packet_id) {
+        received_.fetch_add(1, std::memory_order_relaxed);
+        Message m { topic_name, payload, qos, retain, dup, false, 0 };
+        {
+            std::lock_guard lock { mutex_ };
+            m.matched = subs_.match(topic_name, m.tag);
+        }
+        if (cb_.on_message)
+            cb_.on_message(m);
+        if (qos == 1)
+            acks_[acks_count_++] = packet_id;
+    }
+
+    void on_puback(std::uint16_t packet_id, std::uint8_t reason_code) {
+        bool drained = false;
+        bool refilled = false;
+        const bool refused = codec::v5::reason::is_error(reason_code);
+        std::array<char, 256> topic_copy; // a refused message's topic, for the callback
+        std::size_t topic_len = 0;
+        {
+            std::lock_guard lock { mutex_ };
+            if (refused) {
+                ++publish_refused_;
+                last_publish_refusal_ = reason_code;
+                const auto t = queue_.topic_of(packet_id);
+                topic_len = std::min(t.size(), topic_copy.size());
+                if (topic_len > 0) // empty for an unknown packet id
+                    std::memcpy(topic_copy.data(), t.data(), topic_len);
+            }
+            queue_.ack(packet_id, ids_);
+            refilled = after_release_locked(drained);
+        }
+        space_cv_.notify_all();
+        if (drained)
+            drained_cv_.notify_all();
+        if (refilled)
+            wake(); // messages moved in from the spool need writing
+        if (refused && cb_.on_publish_refused)
+            cb_.on_publish_refused({ topic_copy.data(), topic_len }, reason_code);
+    }
+
+    void on_suback(std::uint16_t packet_id, std::uint8_t reason_code) {
+        const bool granted = reason_code < 0x80;
+        std::uint64_t tag = 0;
+        std::string_view filter;
+        SubscriptionTable::Index i;
+        {
+            std::lock_guard lock { mutex_ };
+            i = subs_.suback(packet_id, granted, ids_);
+            if (i != SubscriptionTable::npos) {
+                tag = subs_.entry(i).tag;
+                filter = subs_.filter(i);
+            }
+        }
+        if (i != SubscriptionTable::npos) {
+            if (cb_.on_suback)
+                cb_.on_suback(tag, filter, granted);
+            if (cb_.on_subscribe_result)
+                cb_.on_subscribe_result(tag, filter, reason_code);
+        }
+        pump_write(); // a queued (un)subscribe may follow
+    }
+
+    void on_unsuback(std::uint16_t packet_id, std::uint8_t reason_code) {
+        std::string_view filter;
+        SubscriptionTable::Index i;
+        {
+            std::lock_guard lock { mutex_ };
+            i = subs_.unsuback(packet_id, ids_);
+            if (i != SubscriptionTable::npos)
+                filter = subs_.filter(i);
+        }
+        if (i != SubscriptionTable::npos && cb_.on_unsubscribe_result)
+            cb_.on_unsubscribe_result(filter, reason_code);
+        pump_write();
     }
 
     // ---- data -------------------------------------------------------------
@@ -1034,6 +1313,20 @@ private:
     clock::time_point last_spool_sync_ {};
     bool stopped_ = false;
     std::uint64_t rejected_ = 0;
+    // MQTT 5 results and the broker's limits (guarded by mutex_)
+    struct ServerLimits {
+        std::uint16_t receive_maximum = 65'535;
+        std::uint32_t maximum_packet_size = 0;
+        std::uint8_t maximum_qos = 2;
+        bool retain_available = true;
+        std::uint16_t topic_alias_maximum = 0;
+        std::uint16_t keep_alive = 0;
+    };
+    ServerLimits server_;
+    std::uint64_t publish_refused_ = 0;
+    std::uint8_t last_publish_refusal_ = 0;
+    std::uint64_t broker_disconnects_ = 0;
+    std::uint8_t last_disconnect_reason_ = 0;
 
     // Handler memory, one slot per kind of outstanding operation.
     HandlerSlot read_slot_;
@@ -1064,6 +1357,7 @@ private:
     std::size_t acks_count_ = 0;
 
     std::unique_ptr<std::uint8_t[]> ctrl_;
+    std::size_t sub_buf_size_;
     std::unique_ptr<std::uint8_t[]> sub_buf_;
     std::size_t batch_cap_;
     std::unique_ptr<OutboundQueue::Index[]> batch_items_;
@@ -1075,10 +1369,16 @@ private:
     bool connect_write_wanted_ = false;
     std::uint64_t write_gen_ = 0;
 
+    const bool v5_;
     codec::ConnectFields connect_fields_;
+    codec::v5::ConnectFields connect_fields5_;
+    std::array<char, 128> assigned_id_ {}; // MQTT 5: identifier assigned by the broker
+    std::size_t assigned_id_len_ = 0;
     std::unique_ptr<std::uint8_t[]> connect_buf_;
+    std::size_t connect_buf_size_ = 0;
     std::size_t connect_len_ = 0;
     bool clean_session_;
+    std::uint16_t keep_alive_; // in effect for this connection
     bool ping_wanted_ = false;
     bool ping_outstanding_ = false;
     bool disconnect_wanted_ = false;

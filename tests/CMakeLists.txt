@@ -36,10 +36,15 @@ endif()
 
 find_program(MOSQUITTO_EXECUTABLE mosquitto)
 if(MOSQUITTO_EXECUTABLE)
-  add_test(NAME fuse_mqtt_integration_tests COMMAND fuse_mqtt_integration_tests --durations yes)
-  set_tests_properties(fuse_mqtt_integration_tests PROPERTIES ENVIRONMENT "MOSQUITTO=${MOSQUITTO_EXECUTABLE}" TIMEOUT 600)
-  add_test(NAME fuse_mqtt_openssl_pool_tests COMMAND fuse_mqtt_openssl_pool_tests --durations yes)
-  set_tests_properties(fuse_mqtt_openssl_pool_tests PROPERTIES ENVIRONMENT "MOSQUITTO=${MOSQUITTO_EXECUTABLE}" TIMEOUT 300)
+  # Each integration binary runs twice: MQTT 3.1.1, then MQTT 5.
+  foreach(protocol 311 5)
+    add_test(NAME fuse_mqtt_integration_tests_v${protocol} COMMAND fuse_mqtt_integration_tests --durations yes)
+    set_tests_properties(fuse_mqtt_integration_tests_v${protocol} PROPERTIES
+      ENVIRONMENT "MOSQUITTO=${MOSQUITTO_EXECUTABLE};FUSE_MQTT_PROTOCOL=${protocol}" TIMEOUT 600)
+    add_test(NAME fuse_mqtt_openssl_pool_tests_v${protocol} COMMAND fuse_mqtt_openssl_pool_tests --durations yes)
+    set_tests_properties(fuse_mqtt_openssl_pool_tests_v${protocol} PROPERTIES
+      ENVIRONMENT "MOSQUITTO=${MOSQUITTO_EXECUTABLE};FUSE_MQTT_PROTOCOL=${protocol}" TIMEOUT 300)
+  endforeach()
 else()
   message(STATUS "mosquitto not found: integration tests will not be registered with CTest")
 endif()

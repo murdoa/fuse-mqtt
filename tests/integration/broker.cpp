@@ -101,7 +101,7 @@ void Broker::start() {
     {
         std::ofstream f(conf);
         f << "listener " << port_ << " 127.0.0.1\n"
-          << "allow_anonymous true\n"
+          << "allow_anonymous " << (opts_.allow_anonymous ? "true" : "false") << "\n"
           << "max_queued_messages 100000\n"
           << "max_inflight_messages 0\n"
           << "log_dest none\n";
@@ -112,6 +112,12 @@ void Broker::start() {
             if (plain_port_)
                 f << "listener " << plain_port_ << " 127.0.0.1\n"; // settings above belong to the TLS listener
         }
+        if (!opts_.acl.empty()) {
+            std::ofstream acl(dir_ / "acl");
+            acl << opts_.acl;
+            f << "acl_file " << (dir_ / "acl").string() << "\n";
+        }
+        f << opts_.extra_config << "\n";
         if (opts_.persistence) {
             f << "persistence true\n"
               << "persistence_location " << dir_.string() << "/\n"
