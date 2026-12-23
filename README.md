@@ -67,6 +67,35 @@ OpenSSL 3 does: it allocates and frees a few small blocks for every TLS record,
 about 2.4 per message sent or received in the tests. They are freed at once,
 and heap use does not grow (the tests check this).
 
+### Zero allocations over TLS (optional)
+
+To remove those too, install the OpenSSL pool at the start of `main`, before
+anything uses OpenSSL:
+
+```cpp
+#include <fuse-mqtt/openssl_pool.hpp>
+
+int main() {
+    if (!fusemqtt::openssl_pool::install())   // false: OpenSSL was already in use
+        return 1;
+    ...
+}
+```
+
+It sets OpenSSL's allocator (`CRYPTO_set_mem_functions`) to one that rounds
+requests up to size classes (32 to 1024 bytes) and keeps freed blocks on a
+per-class free list instead of returning them to `malloc`. The handshake
+fills the free lists with exactly the blocks the record layer reuses, so
+after connecting no heap allocations are made at all; a test checks this at
+the `malloc` level over 20,000 TLS messages and across reconnects.
+
+It is off by default because it is process-wide: it applies to every OpenSSL
+user in the process, it must be installed before OpenSSL's first allocation,
+and memory OpenSSL hands out must be released with `OPENSSL_free` (as OpenSSL
+already requires; each block has a 16-byte header). The free lists are
+bounded (`max_cached_bytes_per_class`, 64 KiB per class by default), and
+`openssl_pool::stats()` shows how many requests still reach `malloc`.
+
 ## Threading
 
 - One thread runs the `io_context`. Callbacks run on that thread.

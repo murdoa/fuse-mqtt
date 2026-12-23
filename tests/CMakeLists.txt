@@ -24,10 +24,22 @@ if(ENABLE_SANITIZER_ADDRESS OR ENABLE_SANITIZER_LEAK OR ENABLE_SANITIZER_MEMORY 
   target_compile_definitions(fuse_mqtt_integration_tests PRIVATE FUSE_MQTT_ALLOC_COUNTER_NEW_ONLY)
 endif()
 
+# TLS with openssl_pool installed: it must be installed before OpenSSL is first
+# used, so these tests have their own binary and main().
+add_executable(fuse_mqtt_openssl_pool_tests
+  integration/pool/main.cpp integration/pool/test_tls_pool.cpp
+  integration/alloc_counter.cpp integration/broker.cpp integration/tls_certs.cpp)
+target_link_libraries(fuse_mqtt_openssl_pool_tests PRIVATE fuse_mqtt_warnings fuse_mqtt_options Catch2::Catch2 fuse_mqtt::fuse_mqtt)
+if(ENABLE_SANITIZER_ADDRESS OR ENABLE_SANITIZER_LEAK OR ENABLE_SANITIZER_MEMORY OR ENABLE_SANITIZER_THREAD)
+  target_compile_definitions(fuse_mqtt_openssl_pool_tests PRIVATE FUSE_MQTT_ALLOC_COUNTER_NEW_ONLY)
+endif()
+
 find_program(MOSQUITTO_EXECUTABLE mosquitto)
 if(MOSQUITTO_EXECUTABLE)
   add_test(NAME fuse_mqtt_integration_tests COMMAND fuse_mqtt_integration_tests --durations yes)
   set_tests_properties(fuse_mqtt_integration_tests PROPERTIES ENVIRONMENT "MOSQUITTO=${MOSQUITTO_EXECUTABLE}" TIMEOUT 600)
+  add_test(NAME fuse_mqtt_openssl_pool_tests COMMAND fuse_mqtt_openssl_pool_tests --durations yes)
+  set_tests_properties(fuse_mqtt_openssl_pool_tests PROPERTIES ENVIRONMENT "MOSQUITTO=${MOSQUITTO_EXECUTABLE}" TIMEOUT 300)
 else()
   message(STATUS "mosquitto not found: integration tests will not be registered with CTest")
 endif()

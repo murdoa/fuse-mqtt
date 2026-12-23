@@ -124,3 +124,12 @@ Agreed 2026-12-21, in this order:
        damage. Found while testing: messages moved in from the spool after
        a PUBACK were not written until the next keep-alive.
 
+8. [x] Optional zero allocations over TLS (`include/fuse-mqtt/openssl_pool.hpp`).
+       Every per-record OpenSSL allocation was traced to `WPACKET_init`
+       in the record layer (no option avoids it). `openssl_pool::install()`
+       sets OpenSSL's allocator to size-class free lists that recycle freed
+       blocks, bounded per class. A separate test binary installs it before
+       OpenSSL starts and checks 0 `malloc` calls over 20,000 TLS messages,
+       and that reconnecting gives every block back. Off by default because
+       it is process-wide. A fixed arena was tried first and rejected:
+       OpenSSL's long-lived blocks (about 10,000 at start-up) filled it.

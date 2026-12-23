@@ -15,7 +15,8 @@
 //
 // TLS: OpenSSL itself allocates and frees a few small blocks for every TLS
 // record it encrypts or decrypts (OpenSSL 3 record layer). They are
-// short-lived and memory does not grow, but they are heap allocations.
+// short-lived and memory does not grow, but they are heap allocations, unless
+// the optional openssl_pool (openssl_pool.hpp) is installed to recycle them.
 // TlsTransport keeps them to a minimum: OpenSSL keeps its record buffers for
 // the life of the connection, and a write batch is copied into one fixed
 // staging buffer so it goes out as one record rather than one per message.
