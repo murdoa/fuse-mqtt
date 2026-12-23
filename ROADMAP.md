@@ -136,3 +136,67 @@ Agreed 2026-12-21, in this order:
 9. [x] TLS benchmark against Boost.MQTT5 (`--tls`, `--openssl-pool`), recorded
        in BENCHMARKS.md: QoS 1 about 2.4 to 2.6 times faster, QoS 0 roughly
        even; with the pool, 0 allocations per message against 13 to 22.
+
+## Goal: MQTT 5 (fuse-mqtt 2.0)
+
+Agreed 2026-12-22. MQTT 5 as a second protocol version, chosen per client
+(`ClientOptions::protocol`, default 3.1.1), with **the same guarantees**: a
+fixed memory footprint sized at construction, zero heap allocations after
+connect, and every claim enforced by a test. The aim is the MQTT 5 features
+that matter on a device, not the whole specification.
+
+### Definition of done
+
+1. **Codec.** Every MQTT 5 packet the client sends or receives is encoded and
+   decoded with properties, read through non-owning views (no copies, no
+   allocation). Malformed properties (duplicates, wrong type, bad lengths)
+   are protocol errors. Fuzzed.
+2. **Connect and limits.** The client sends Receive Maximum and Maximum
+   Packet Size (from its receive buffer), and honours what the CONNACK says:
+   Receive Maximum (inflight limit), Maximum Packet Size (larger publishes
+   are refused or dropped, counted), Maximum QoS, Retain Available, Topic
+   Alias Maximum, Server Keep Alive, Assigned Client Identifier, Session
+   Expiry. A rejected CONNACK's reason code is reported.
+3. **Reason codes.** PUBACK, SUBACK, UNSUBACK and DISCONNECT reason codes
+   reach the caller (callback or stats). A DISCONNECT from the broker is
+   handled and reported, then reconnect proceeds as usual.
+4. **Sessions.** Session Expiry Interval replaces clean session; QoS 1
+   messages and subscriptions survive a reconnect as in 3.1.1.
+5. **Message properties.** Publish with Message Expiry, Content Type,
+   Payload Format, Response Topic, Correlation Data and user properties.
+   Received messages expose the same as views, user properties through an
+   iterator over the raw bytes.
+6. **Topic aliases.** Outgoing: a fixed-size alias table, used within the
+   broker's Topic Alias Maximum. Incoming: a fixed table of the size the
+   client advertises, with topics copied into fixed storage.
+7. **Both versions tested.** The integration suite runs against mosquitto for
+   3.1.1 and 5, including the zero-allocation tests (TCP, TLS with the pool,
+   spool), broker restart and kill, bad links and the soak test. aarch64
+   under qemu as well.
+8. **Measured like for like.** The benchmark compares fuse-mqtt and
+   Boost.MQTT5 both speaking MQTT 5.
+
+Out of scope unless asked for: QoS 2, enhanced authentication (AUTH packets;
+the client disconnects if the broker starts it), subscription identifiers,
+request/response helpers beyond passing the properties through, will delay
+beyond passing the property through, WebSockets. Shared subscriptions work as
+plain filters (`$share/...`) without special handling.
+
+### Milestones
+
+- [ ] **V1 Codec:** properties reader and writer; MQTT 5 CONNECT, CONNACK,
+      PUBLISH, PUBACK, SUBSCRIBE (options byte), SUBACK, UNSUBSCRIBE,
+      UNSUBACK, DISCONNECT, AUTH (decode only). Unit tests from hand-written
+      byte vectors; codec fuzzer covers both versions.
+- [ ] **V2 Client core:** `ClientOptions::protocol`; connect, publish,
+      subscribe and receive over MQTT 5; CONNACK limits honoured; reason
+      codes reported; broker DISCONNECT handled. Existing integration suite
+      parameterised over both versions.
+- [ ] **V3 Flow control and sizes:** Receive Maximum both ways; Maximum
+      Packet Size both ways; Maximum QoS and Retain Available enforced.
+- [ ] **V4 Properties and aliases:** publish options and received message
+      properties; Session and Message Expiry; topic aliases both ways.
+- [ ] **V5 Hardening:** client fuzzer over MQTT 5; zero-allocation tests (TCP,
+      TLS + pool, spool) and soak in MQTT 5; aarch64.
+- [ ] **V6 Measured:** benchmark against Boost.MQTT5 in MQTT 5; README and
+      BENCHMARKS updated.
