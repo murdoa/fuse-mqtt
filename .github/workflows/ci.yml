@@ -32,7 +32,7 @@ jobs:
           - core-armv7             # the core on 32-bit ARM, under qemu
           - cortex-m4              # bare-metal firmware; flash and RAM sizes
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: cachix/install-nix-action@v31
       - name: Build and test
         run: nix build -L .#checks.x86_64-linux.${{ matrix.check }}
@@ -46,7 +46,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: cachix/install-nix-action@v31
       - name: Build and test
         run: nix build -L .#checks.aarch64-linux.fuse-mqtt
